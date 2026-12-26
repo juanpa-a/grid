@@ -1,0 +1,16 @@
+// Without a Local.xcconfig the app is signed ad hoc: it builds on any Mac with no Apple account,
+// but macOS forgets the Accessibility and Screen Recording permissions after each change to the code.
+//
+// To keep them, create Config/Local.xcconfig (git ignores it) with your own team:
+//
+//     DEVELOPMENT_TEAM = ABCDE12345
+//     CODE_SIGN_STYLE = Automatic
+//     CODE_SIGN_IDENTITY = Apple Development
+
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = -
+DEVELOPMENT_TEAM =
+PRODUCT_BUNDLE_IDENTIFIER = io.github.juanpa-a.grid
+
+// Last, so that it wins.
+#include? "Local.xcconfig"

@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: Core tests
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: swift test
+
+  app:
+    name: App (${{ matrix.runner }}, ${{ matrix.configuration }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, xcode-27]
+        configuration: [Debug, Release]
+    steps:
+      - uses: actions/checkout@v7
+      - run: xcodebuild -version
+      # The "Grid" scheme would also install the app and open it. This one only builds it.
+      # Signed ad hoc, like a fresh clone.
+      - name: Build
+        run: >
+          xcodebuild -project Grid.xcodeproj -scheme "Grid e2e"
+          -configuration ${{ matrix.configuration }}
+          -destination "platform=macOS,arch=arm64"
+          -derivedDataPath build/derived build
+      - name: Check the signature
+        run: |
+          app="build/derived/Build/Products/${{ matrix.configuration }}/Grid.app"
+          codesign --verify --strict "$app"
+          codesign -dvv "$app"
