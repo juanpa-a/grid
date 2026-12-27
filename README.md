@@ -2,6 +2,10 @@
 
 Workspaces on a grid and a ⌘ Tab window switcher for macOS.
 
+[![Grid: six workspaces on a grid. Click to watch the video.](docs/grid.jpg)](docs/grid.mp4)
+
+[Watch the video](docs/grid.mp4) (23 seconds, with sound). The apps in it are made up, and the 3D map is only there to explain the idea.
+
 Each workspace is a set of apps. Going to a workspace shows its apps and hides the rest.
 
 - Workspaces sit on a grid. ⌃ H J K L moves left, down, up and right.
