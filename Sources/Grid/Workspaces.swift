@@ -12,6 +12,8 @@ final class Workspaces {
     private static let settleTime = 0.25
     /// What was read this long ago, right before a switch, is still true.
     private static let freshness = 0.3
+    /// How long the old workspace waits for the new one. The slide gives up a bit later.
+    private static let hideLimit = 0.12
 
     private let windows: WindowList
     /// What was on screen in each workspace when it was last seen, front to back. That includes the
@@ -29,6 +31,7 @@ final class Workspaces {
     private var hiding: [String: Date] = [:]
     private var lastSwitch = Date.distantPast
     private var settling: DispatchWorkItem?
+    private var leaving: DispatchWorkItem?
     private var observation: NSKeyValueObservation?
     /// Asking macOS for the open apps and the windows takes some 10 ms each, and one switch needs them several times.
     private var knownApps: (list: [App], date: Date)?
@@ -52,6 +55,7 @@ final class Workspaces {
     /// Leaves the Mac as if this app had never been here.
     func showEverything() {
         settling?.cancel()
+        leaving?.cancel()
         for (id, app) in Self.running where model.visibility(of: id) == .hidden { app.unhide() }
     }
 
@@ -127,7 +131,13 @@ final class Workspaces {
 
     /// Apps take a moment to show and hide. This tells when the screen finally has the active workspace.
     var hasArrived: Bool {
-        let shown = Set(windows.visible().map(\.bundleID))
+        let visible = windows.visible()
+        if let arrival, !hasChosen(since: arrival.turn) {
+            // Another app in front would show for a moment, until the focus is put right.
+            guard visible.first?.pid == arrival.pid,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == arrival.pid else { return false }
+        }
+        let shown = Set(visible.map(\.bundleID))
         let expected = Set((lastSeen[model.active.name]?.windows ?? []).map(\.bundleID)).intersection(open)
             .filter { model.visibility(of: $0) == .shown }
         return expected.isSubset(of: shown) && !shown.contains { model.visibility(of: $0) == .hidden }
@@ -153,15 +163,32 @@ final class Workspaces {
 
         // The new workspace comes to the front before the old one hides. That way it looks instant,
         // and macOS never has to pick another app to activate.
-        let apps = running
-        let members = apps.filter { model.visibility(of: $0.id) == .shown }
+        let members = running.filter { model.visibility(of: $0.id) == .shown }
         members.forEach { request(.shown, $0.app) }
         if focusing { focusFront(of: members.map(\.app)) }
-        apps.filter { model.visibility(of: $0.id) == .hidden }.forEach { request(.hidden, $0.app) }
+        leaving?.cancel()
+        if arrival == nil { hideOthers() } else { hideOthers(before: Date() + Self.hideLimit) }
 
         onChange?()
         settling?.cancel()
         settling = after(Self.settleTime) { [weak self] in self?.settle(focusing: focusing) }
+    }
+
+    /// The app that gets the focus says it is active before its window is on screen. If the old workspace
+    /// hides in between, macOS activates whichever app of the new one showed up first.
+    private func hideOthers(before limit: Date) {
+        leaving = after(0.008) { [weak self] in
+            guard let self else { return }
+            if windows.visible().first?.pid == arrival?.pid || Date() > limit {
+                hideOthers()
+            } else {
+                hideOthers(before: limit)
+            }
+        }
+    }
+
+    private func hideOthers() {
+        for (id, app) in running where model.visibility(of: id) == .hidden { request(.hidden, app) }
     }
 
     private var onScreen: [WindowInfo] {
