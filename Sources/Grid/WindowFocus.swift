@@ -52,7 +52,9 @@ enum WindowFocus {
     private static let latest = OSAllocatedUnfairLock(initialState: 0)
 
     /// Brings forward only this window, leaving the app's other windows where they are.
-    static func focus(_ id: CGWindowID, pid: pid_t) {
+    /// The number it returns tells later whether this was the last request.
+    @discardableResult
+    static func focus(_ id: CGWindowID, pid: pid_t) -> Int {
         let turn = latest.withLock { turn -> Int in
             turn += 1
             return turn
@@ -64,7 +66,10 @@ enum WindowFocus {
                   latest.withLock({ $0 == turn }) else { return }
             AXUIElementPerformAction(element, "AXRaise" as CFString)
         }
+        return turn
     }
+
+    static func isLatest(_ turn: Int) -> Bool { latest.withLock { $0 == turn } }
 
     /// Brings forward an app with all its windows.
     static func focus(app pid: pid_t) {
