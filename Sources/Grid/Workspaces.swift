@@ -21,6 +21,8 @@ final class Workspaces {
     private var guests: Set<CGWindowID> = []
     /// The app of the guest that got the focus on arrival, if any.
     private var focusedGuest: pid_t?
+    /// The window that got the focus on arrival, and which request that was.
+    private var arrival: (window: CGWindowID, pid: pid_t, turn: Int)?
     /// What each app was last asked to be. Apps answer a little later than a fast series of switches.
     private var requested: [pid_t: WorkspaceModel.Visibility] = [:]
     /// The apps asked to hide that haven't answered. Any other app that hides did it by hand.
@@ -136,7 +138,8 @@ final class Workspaces {
         guard index != model.activeIndex, model.workspaces.indices.contains(index) else { return }
         // Halfway through another switch the screen still shows a bit of both.
         if isSettled {
-            let visible = onScreen
+            let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            let visible = Arrival.order(onScreen) { $0.pid == front }
             lastSeen[model.active.name] = (
                 visible.filter { model.visibility(of: $0.bundleID) != .hidden }, Set(model.active.apps.keys), Date()
             )
@@ -144,6 +147,7 @@ final class Workspaces {
             requested.removeAll()
         }
         knownWindows = nil
+        arrival = nil
         model.activate(index)
         lastSwitch = Date()
 
@@ -173,7 +177,7 @@ final class Workspaces {
         let seen = lastSeen[model.active.name]?.windows ?? []
         if let window = seen.first(where: { pids.contains($0.pid) || guests.contains($0.id) }) {
             if !pids.contains(window.pid) { focusedGuest = window.pid }
-            WindowFocus.focus(window.id, pid: window.pid)
+            arrival = (window.id, window.pid, WindowFocus.focus(window.id, pid: window.pid))
         } else if let app = members.first {
             WindowFocus.focus(app: app.processIdentifier)
         } else if model.visibility(of: Self.finder) != .hidden,
@@ -193,6 +197,22 @@ final class Workspaces {
         let visible = windows.visible()
         let mine = visible.filter { model.active.apps[$0.bundleID] != nil || $0.pid == focusedGuest }
         let front = NSWorkspace.shared.frontmostApplication
+        if focusing, let arrival, !hasChosen(since: arrival.turn) {
+            switch Arrival.step(
+                target: arrival.pid, frontmost: front?.processIdentifier, visible: visible.map(\.pid), isRetry: isRetry
+            ) {
+            case .done: return
+            case .focus:
+                let window = visible.first { $0.id == arrival.window } ?? visible.first { $0.pid == arrival.pid }
+                guard let window else { return }
+                self.arrival = (window.id, window.pid, WindowFocus.focus(window.id, pid: window.pid))
+                return
+            case .wait:
+                settling = after(0.6) { [weak self] in self?.settle(focusing: true, isRetry: true) }
+                return
+            case .giveUp: break
+            }
+        }
         if let own = mine.first(where: { $0.pid == front?.processIdentifier }) {
             // Apps that reappear can cover the one in use.
             if visible.first?.pid != own.pid { WindowFocus.focus(own.id, pid: own.pid) }
@@ -205,6 +225,12 @@ final class Workspaces {
                 WindowFocus.focus(first.id, pid: first.pid)
             }
         }
+    }
+
+    /// Whether the person picked a window after arriving, with ⌘ Tab or a click. Then that one keeps the focus.
+    private func hasChosen(since turn: Int) -> Bool {
+        let click = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseDown)
+        return !WindowFocus.isLatest(turn) || click < Date().timeIntervalSince(lastSwitch)
     }
 
     private func request(_ visibility: WorkspaceModel.Visibility, _ app: NSRunningApplication) {
@@ -231,7 +257,14 @@ final class Workspaces {
     private func didHide(_ id: String) {
         guard let asked = hiding.removeValue(forKey: id), asked > Date() - 5 else { return model.didHide(id) }
         // A slow app can hide after you are already back.
-        if model.visibility(of: id) == .shown { running.filter { $0.id == id }.forEach { $0.app.unhide() } }
+        guard model.visibility(of: id) == .shown else { return }
+        let apps = running.filter { $0.id == id }
+        apps.forEach { $0.app.unhide() }
+        // By hiding it gave the focus away.
+        if let arrival, apps.contains(where: { $0.app.processIdentifier == arrival.pid }) {
+            settling?.cancel()
+            settling = after(Self.settleTime) { [weak self] in self?.settle(focusing: true) }
+        }
     }
 
     // MARK: - Reading the Mac

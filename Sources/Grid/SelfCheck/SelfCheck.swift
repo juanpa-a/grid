@@ -107,11 +107,13 @@ final class SelfCheck {
     private func switching() async {
         note("— Switching workspaces")
         var orders: [Int: [CGWindowID]] = [:]
+        var inUse: [Int: pid_t] = [:]
         let walk: [Direction] = [.up, .right, .right, .right, .down, .down, .left, .left, .left, .up, .down, .right, .up, .left]
         for direction in walk {
             let from = workspaces.model.activeIndex
             let expected = workspaces.neighbor(direction) ?? from
             orders[from] = mine().map(\.id)
+            inUse[from] = NSWorkspace.shared.frontmostApplication?.processIdentifier
             let shortcut = config.shortcuts[direction]
 
             let began = await tap(shortcut)
@@ -129,6 +131,13 @@ final class SelfCheck {
             await settled("\(shortcut.text) → \(workspaces.model.active.name)", since: began)
             check(slid, "   slides; leaves \(ms(left.timeIntervalSince(began))) after the key press")
             check(!slide.isShowing, "   and goes away")
+            if let pid = inUse[expected], windows.visible().contains(where: { $0.pid == pid }) {
+                let front = NSWorkspace.shared.frontmostApplication
+                check(
+                    front?.processIdentifier == pid,
+                    "   the app that was in use has the focus again (\(front?.localizedName ?? "none"))"
+                )
+            }
             if let before = orders[expected], Set(before) == Set(mine().map(\.id)), before != mine().map(\.id) {
                 note("   window order changed: \(names(before)) → \(names(mine().map(\.id)))")
             }

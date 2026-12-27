@@ -458,3 +458,31 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(layout.index(at: CGPoint(x: layout.tiles[3].midX, y: layout.tiles[3].midY)), 3)
     }
 }
+
+final class ArrivalTests: XCTestCase {
+    let used: Int32 = 1, below: Int32 = 2
+
+    func step(frontmost: Int32?, visible: [Int32], isRetry: Bool = false) -> Arrival.Step {
+        Arrival.step(target: used, frontmost: frontmost, visible: visible, isRetry: isRetry)
+    }
+
+    func testTheOneBelowDoesNotKeepTheFocus() {
+        XCTAssertEqual(step(frontmost: below, visible: [below, used]), .focus)
+        XCTAssertEqual(step(frontmost: below, visible: [used, below]), .focus)
+        XCTAssertEqual(step(frontmost: used, visible: [below, used]), .focus)
+        XCTAssertEqual(step(frontmost: used, visible: [used, below]), .done)
+    }
+
+    func testWaitsOnceForASlowApp() {
+        XCTAssertEqual(step(frontmost: below, visible: [below]), .wait)
+        XCTAssertEqual(step(frontmost: below, visible: [below], isRetry: true), .giveUp)
+        XCTAssertEqual(step(frontmost: below, visible: [below, used], isRetry: true), .focus)
+    }
+
+    func testTheAppInUseGoesFirst() {
+        XCTAssertEqual(Arrival.order([2, 1, 3, 1]) { $0 == 1 }, [1, 2, 3, 1])
+        XCTAssertEqual(Arrival.order([1, 2]) { $0 == 1 }, [1, 2])
+        XCTAssertEqual(Arrival.order([2, 3]) { $0 == 1 }, [2, 3])
+        XCTAssertEqual(Arrival.order([]) { $0 == 1 }, [Int]())
+    }
+}
