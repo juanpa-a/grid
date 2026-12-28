@@ -1,40 +1,27 @@
 #if DEBUG
 import AppKit
 import ApplicationServices
-import Core
 
 /// Presses the real shortcuts on this Mac and checks what happened. The "Grid e2e" scheme runs it.
 /// The report has the names of your open apps and workspaces, and where the windows are.
 @MainActor
 final class SelfCheck {
     private let folder: URL
-    private let store: ConfigStore
-    private let windows: WindowList
-    private let previews: Previews
-    private let workspaces: Workspaces
-    private let overview: Overview
-    private let swipe: SwipeTap
-    private let slide: Slide
-
     private let keyGuard = KeyGuard()
     private var openedMenu: NSMenu?
     private var lines: [String] = []
     private var failures = 0
-    private var config: Config { store.config }
+    private let previews = Host.shared.previews
+    private let panel = Host.shared.workspaces
+    private var config: Config { Core.config }
+    private var workspaces: [Config.Workspace] { config.workspaces }
+    private var activeIndex: Int { Int(Core.info.active) }
+    private var active: Config.Workspace { workspaces[activeIndex] }
+    private var isPanelOpen: Bool { Core.info.is_overview_open }
 
-    init?(
-        store: ConfigStore, windows: WindowList, previews: Previews, workspaces: Workspaces, overview: Overview,
-        swipe: SwipeTap, slide: Slide
-    ) {
+    init?() {
         guard let path = ProcessInfo.processInfo.environment["GRID_CHECK"] else { return nil }
         folder = URL(fileURLWithPath: path)
-        self.store = store
-        self.windows = windows
-        self.previews = previews
-        self.workspaces = workspaces
-        self.overview = overview
-        self.swipe = swipe
-        self.slide = slide
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
 
@@ -49,18 +36,18 @@ final class SelfCheck {
         note("Starts after 3 seconds without any input")
         let anything = CGEventType(rawValue: ~0)!
         _ = await wait(3600, every: 0.5) { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: anything) > 3 }
-        let shortcuts = Direction.allCases.map { config.shortcuts[$0] } + [config.shortcuts.windows] + config.shortcuts.overview
+        let shortcuts = Direction.allCases.map { config.shortcuts[$0] } + [config.shortcuts.switcher] + config.shortcuts.panel
         guard !shortcuts.contains(where: \.isOff) else { return finish("The check needs every shortcut to be on") }
         keyGuard.start()
-        overview.close()
+        Core.send(.closeOverview)
         // The checks edit the real file, and one that is cut short would leave it halfway.
-        try? Data(contentsOf: ConfigStore.file).write(to: folder.appending(path: "config-before.json"))
+        try? Data(contentsOf: Core.file).write(to: folder.appending(path: "config-before.json"))
 
-        for workspace in workspaces.model.workspaces {
+        for workspace in workspaces {
             let open = apps(in: workspace).compactMap(\.localizedName)
             note("\(workspace.name): \(open.isEmpty ? "empty" : open.joined(separator: ", "))")
         }
-        let start = workspaces.model.activeIndex
+        let start = activeIndex
         // Whatever was in front stays in front, even if it has no workspace.
         await settled("on launch", isArriving: false)
 
@@ -76,7 +63,7 @@ final class SelfCheck {
         await rearranging()
         await editing()
 
-        workspaces.go(to: start)
+        Core.send(.go, start)
         await pause(0.6)
         if keyGuard.byHand > 0 { note("Warning: keys pressed by hand during the check: \(keyGuard.byHand)") }
         finish(failures == 0 ? "All good" : "Failures: \(failures)")
@@ -110,8 +97,8 @@ final class SelfCheck {
         var inUse: [Int: pid_t] = [:]
         let walk: [Direction] = [.up, .right, .right, .right, .down, .down, .left, .left, .left, .up, .down, .right, .up, .left]
         for direction in walk {
-            let from = workspaces.model.activeIndex
-            let expected = workspaces.neighbor(direction) ?? from
+            let from = activeIndex
+            let expected = Core.neighbor(direction) ?? from
             orders[from] = mine().map(\.id)
             inUse[from] = NSWorkspace.shared.frontmostApplication?.processIdentifier
             let shortcut = config.shortcuts[direction]
@@ -119,19 +106,19 @@ final class SelfCheck {
             let began = await tap(shortcut)
             guard expected != from else {
                 await pause(0.3)
-                check(workspaces.model.activeIndex == from, "\(shortcut.text) at the edge stays in \(workspaces.model.active.name)")
+                check(activeIndex == from, "\(shortcut.text) at the edge stays in \(active.name)")
                 continue
             }
-            guard await wait(1, for: { [workspaces] in workspaces.model.activeIndex == expected }) != nil else {
-                fail("\(shortcut.text) did not reach \(workspaces.model.workspaces[expected].name); panel open: \(overview.isOpen)")
+            guard await wait(1, for: { [self] in activeIndex == expected }) != nil else {
+                fail("\(shortcut.text) did not reach \(workspaces[expected].name); panel open: \(isPanelOpen)")
                 continue
             }
             let left = Date()
-            let slid = slide.isShowing
-            await settled("\(shortcut.text) → \(workspaces.model.active.name)", since: began)
+            let slid = Core.info.is_sliding
+            await settled("\(shortcut.text) → \(active.name)", since: began)
             check(slid, "   slides; leaves \(ms(left.timeIntervalSince(began))) after the key press")
-            check(!slide.isShowing, "   and goes away")
-            if let pid = inUse[expected], windows.visible().contains(where: { $0.pid == pid }) {
+            check(!Core.info.is_sliding, "   and goes away")
+            if let pid = inUse[expected], Core.windows.contains(where: { $0.pid == pid }) {
                 let front = NSWorkspace.shared.frontmostApplication
                 check(
                     front?.processIdentifier == pid,
@@ -144,37 +131,37 @@ final class SelfCheck {
         }
 
         note("— Three in a row without waiting")
-        for shortcut in [config.shortcuts.right, config.shortcuts.down, config.shortcuts.left] {
+        for shortcut in [config.shortcuts[.right], config.shortcuts[.down], config.shortcuts[.left]] {
             _ = await tap(shortcut, after: 0.02)
         }
-        await settled("burst → \(workspaces.model.active.name)")
+        await settled("burst → \(active.name)")
     }
 
     /// An app without a workspace keeps the place it had in each one: in front here, behind there.
     private func hosting() async {
         note("— Apps that are in all workspaces")
-        let here = workspaces.model.activeIndex
-        guard let guest = windows.visible().first(where: { workspaces.model.owner(of: $0.bundleID) == nil }),
+        let here = activeIndex
+        guard let guest = Core.windows.first(where: { Core.owner(of: $0.bundleID) == nil }),
               let there = Direction.allCases.first(where: { direction in
-                  workspaces.neighbor(direction).map { workspaces.isOpen(workspaces.model.workspaces[$0]) } == true
+                  Core.neighbor(direction).map { isOpen(workspaces[$0]) } == true
               }) else { return note("   none has a window") }
         let name = NSRunningApplication(processIdentifier: guest.pid)?.localizedName ?? ""
         for isFront in [true, false] {
             if isFront {
-                WindowFocus.focus(guest.id, pid: guest.pid)
+                Core.focus(guest.id, pid: guest.pid)
             } else if let own = mine().first {
-                WindowFocus.focus(own.id, pid: own.pid)
+                Core.focus(own.id, pid: own.pid)
             }
             await pause(0.5)
-            let before = windows.visible().map(\.id)
+            let before = Core.windows.map(\.id)
             _ = await tap(config.shortcuts[there])
             await pause(0.9)
             _ = await tap(config.shortcuts[there.opposite])
             await pause(0.9)
-            let after = windows.visible().map(\.id)
+            let after = Core.windows.map(\.id)
             check(
-                workspaces.model.activeIndex == here && before.first == after.first,
-                "\(name) \(isFront ? "in front" : "behind") in \(workspaces.model.active.name) is unchanged on return"
+                activeIndex == here && before.first == after.first,
+                "\(name) \(isFront ? "in front" : "behind") in \(active.name) is unchanged on return"
             )
             if before != after { note("   order: \(names(before)) → \(names(after))") }
         }
@@ -182,11 +169,11 @@ final class SelfCheck {
 
     private func following() async {
         note("— Opening an app from another workspace")
-        for (index, workspace) in workspaces.model.workspaces.enumerated() where index != workspaces.model.activeIndex {
+        for (index, workspace) in workspaces.enumerated() where index != activeIndex {
             guard let app = apps(in: workspace).first, let url = app.bundleURL else { continue }
             let began = Date()
             _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: .init())
-            guard await wait(2, for: { [workspaces] in workspaces.model.activeIndex == index }) != nil else {
+            guard await wait(2, for: { [self] in activeIndex == index }) != nil else {
                 fail("opening \(app.localizedName ?? "") did not lead to \(workspace.name)")
                 continue
             }
@@ -196,76 +183,76 @@ final class SelfCheck {
 
     private func hidingByHand() async {
         note("— What you hide with ⌘H stays hidden")
-        guard let index = workspaces.model.workspaces.firstIndex(where: { apps(in: $0).count > 1 }),
-              let other = workspaces.model.workspaces.indices.first(where: {
-                  $0 != index && workspaces.isOpen(workspaces.model.workspaces[$0])
+        guard let index = workspaces.firstIndex(where: { apps(in: $0).count > 1 }),
+              let other = workspaces.indices.first(where: {
+                  $0 != index && isOpen(workspaces[$0])
               }) else { return note("   not enough apps to check this") }
-        workspaces.go(to: index)
+        Core.send(.go, index)
         await pause(0.6)
-        guard let app = apps(in: workspaces.model.active).first(where: { !$0.isActive }) else { return }
+        guard let app = apps(in: active).first(where: { !$0.isActive }) else { return }
         app.hide()
         await pause(0.4)
-        workspaces.go(to: other)
+        Core.send(.go, other)
         await pause(0.6)
-        workspaces.go(to: index)
+        Core.send(.go, index)
         await pause(0.6)
         check(app.isHidden, "\(app.localizedName ?? "") is still hidden on return")
         app.unhide()
         await pause(0.4)
-        workspaces.go(to: other)
+        Core.send(.go, other)
         await pause(0.6)
-        workspaces.go(to: index)
+        Core.send(.go, index)
         await pause(0.6)
         check(!app.isHidden, "\(app.localizedName ?? "") comes back after being shown")
     }
 
-    /// The same calls as the menu, without saving: the app goes to another workspace and comes back.
+    /// The same calls as the menu: the app goes to another workspace and comes back, and so does the file.
     private func moving() async {
         note("— Moving the app in use to another workspace")
-        guard let from = workspaces.model.workspaces.indices.first(where: {
-            apps(in: workspaces.model.workspaces[$0]).count > 1
-        }), let to = workspaces.model.workspaces.indices.first(where: { $0 != from }) else {
+        guard let from = workspaces.indices.first(where: {
+            apps(in: workspaces[$0]).count > 1
+        }), let to = workspaces.indices.first(where: { $0 != from }) else {
             return note("   not enough apps to check this")
         }
-        workspaces.go(to: from)
+        Core.send(.go, from)
         await pause(0.6)
         await bringOwn()
         guard let app = NSWorkspace.shared.frontmostApplication, let id = app.bundleIdentifier,
-              let name = app.localizedName, workspaces.model.active.apps[id] != nil else { return fail("nothing in front") }
-        var changed = config
-        changed.assign(id, name: name, to: to)
-        workspaces.replace(changed.workspaces, goingTo: to)
-        await settled("\(name) → \(workspaces.model.active.name)")
-        check(workspaces.model.activeIndex == to && app.isActive && !app.isHidden, "\(name) takes you along and stays in use")
-        workspaces.replace(config.workspaces)
+              let name = app.localizedName, active.apps[id] != nil else { return fail("nothing in front") }
+        guard let original = try? Data(contentsOf: Core.file) else { return fail("cannot read config.json") }
+        Core.assign(id, name, to: to, following: true)
+        await settled("\(name) → \(active.name)")
+        check(activeIndex == to && app.isActive && !app.isHidden, "\(name) takes you along and stays in use")
+        Core.assign(id, name, to: from)
+        try? original.write(to: Core.file, options: .atomic)
         await pause(0.6)
-        workspaces.go(to: from)
-        await settled("back in \(workspaces.model.active.name)")
+        Core.send(.go, from)
+        await settled("back in \(active.name)")
         check(!app.isHidden, "\(name) is back")
     }
 
     private func switchingWindows() async {
         note("— ⌘ Tab")
-        for index in workspaces.model.workspaces.indices where workspaces.isOpen(workspaces.model.workspaces[index]) {
-            workspaces.go(to: index)
+        for index in workspaces.indices where isOpen(workspaces[index]) {
+            Core.send(.go, index)
             await pause(0.6)
-            let before = windows.visible()
+            let before = Core.windows
             guard before.count > 1 else { continue }
 
             for turn in 1...2 {
-                let expected = windows.visible()[1]
-                let released = await hold(config.shortcuts.windows) {}
-                let took = await wait(1, for: { [windows] in windows.visible().first?.id == expected.id })
-                check(took != nil, "quick tap \(turn) in \(workspaces.model.active.name)", since: released)
+                let expected = Core.windows[1]
+                let released = await hold(config.shortcuts.switcher) {}
+                let took = await wait(1, for: { Core.windows.first?.id == expected.id })
+                check(took != nil, "quick tap \(turn) in \(active.name)", since: released)
                 await pause(0.4)
             }
-            _ = await hold(config.shortcuts.windows) { [self] in
+            _ = await hold(config.shortcuts.switcher) { [self] in
                 await pause(0.4)
                 press(Shortcut("escape")!)
                 await pause(0.05)
             }
             await pause(0.2)
-            check(windows.visible().first?.id == before.first?.id, "Esc does not change windows")
+            check(Core.windows.first?.id == before.first?.id, "Esc does not change windows")
             return
         }
         note("   no workspace has two windows")
@@ -273,18 +260,18 @@ final class SelfCheck {
 
     private func choosingFromOverview() async {
         note("— Workspaces panel")
-        for shortcut in config.shortcuts.overview {
+        for shortcut in config.shortcuts.panel {
             guard await openOverview(with: shortcut) else { continue }
             press(shortcut)
-            check(await wait(1, for: { [overview] in !overview.isOpen }) != nil, "\(shortcut.text) closes it")
+            check(await wait(1, for: { [self] in !isPanelOpen }) != nil, "\(shortcut.text) closes it")
             await pause(0.3)
         }
-        guard let shortcut = config.shortcuts.overview.first,
-              let there = workspaces.model.workspaces.indices.first(where: {
-                  $0 != workspaces.model.activeIndex && workspaces.isOpen(workspaces.model.workspaces[$0])
+        guard let shortcut = config.shortcuts.panel.first,
+              let there = workspaces.indices.first(where: {
+                  $0 != activeIndex && isOpen(workspaces[$0])
               }) else { return }
-        let here = workspaces.model.activeIndex
-        let count = workspaces.model.workspaces.count
+        let here = activeIndex
+        let count = workspaces.count
         let steps = ((there - here) % count + count) % count
 
         await choose("\(there + 1)", with: shortcut, expecting: there, "number \(there + 1)") {}
@@ -299,7 +286,7 @@ final class SelfCheck {
             await pause(0.05)
         }
         await choose(nil, with: shortcut, expecting: there, "a click") { [self] in
-            await drag(from: overview.grid.center(of: .tile(there)))
+            await drag(from: panel.grid.center(of: .tile(there)))
         }
 
         // The edge of a window is a place to click where nothing happens.
@@ -307,14 +294,14 @@ final class SelfCheck {
         guard let window = mine().first, let edge = edge(of: window.id) else { return }
         guard await openOverview(with: shortcut) else { return }
         await drag(from: edge, on: Int(window.id))
-        check(await wait(1, for: { [overview] in !overview.isOpen }) != nil, "a click outside closes it")
-        overview.close()
+        check(await wait(1, for: { [self] in !isPanelOpen }) != nil, "a click outside closes it")
+        Core.send(.closeOverview)
     }
 
     /// Apps without a workspace may be in front, and some checks need one of this workspace.
     private func bringOwn() async {
         guard let own = mine().first else { return }
-        WindowFocus.focus(own.id, pid: own.pid)
+        Core.focus(own.id, pid: own.pid)
         await pause(0.4)
     }
 
@@ -337,25 +324,25 @@ final class SelfCheck {
     ) async {
         guard await openOverview(with: shortcut) else { return }
         await moves()
-        guard overview.isOpen || last == nil else { return fail("\(what): the panel closed by itself") }
+        guard isPanelOpen || last == nil else { return fail("\(what): the panel closed by itself") }
         var began = Date()
         if let last { began = press(Shortcut(last)!) }
-        let took = await wait(1, for: { [overview, workspaces] in !overview.isOpen && workspaces.model.activeIndex == target })
-        if took == nil { fail("\(what) did not lead to \(workspaces.model.workspaces[target].name)") }
-        overview.close()
-        await settled("\(what) → \(workspaces.model.active.name)", since: began)
+        let took = await wait(1, for: { [self] in !isPanelOpen && activeIndex == target })
+        if took == nil { fail("\(what) did not lead to \(workspaces[target].name)") }
+        Core.send(.closeOverview)
+        await settled("\(what) → \(active.name)", since: began)
     }
 
     private func openOverview(with shortcut: Shortcut) async -> Bool {
         let front = NSWorkspace.shared.frontmostApplication
         let began = press(shortcut)
-        guard await wait(1, for: { [overview] in overview.isOpen }) != nil else {
+        guard await wait(1, for: { [self] in isPanelOpen }) != nil else {
             fail("\(shortcut.text) does not open the panel")
             return false
         }
         note("✓ \(shortcut.text) opens it (\(ms(Date().timeIntervalSince(began))))")
         await pause(0.4)
-        guard overview.isOpen else {
+        guard isPanelOpen else {
             fail("the panel closed by itself")
             return false
         }
@@ -369,7 +356,7 @@ final class SelfCheck {
         from start: CGPoint?, to end: CGPoint? = nil, clicks: Int64 = 1, isRight: Bool = false, on window: Int? = nil
     ) async {
         guard let start, let height = NSScreen.screens.first?.frame.maxY,
-              NSWindow.windowNumber(at: start, belowWindowWithWindowNumber: 0) == window ?? overview.panel.windowNumber
+              NSWindow.windowNumber(at: start, belowWindowWithWindowNumber: 0) == window ?? panel.panel.glass.windowNumber
         else { return fail("cannot click where it should") }
         let mouse = NSEvent.mouseLocation
         var steps: [(CGEventType, CGPoint)] = [(.mouseMoved, start), (isRight ? .rightMouseDown : .leftMouseDown, start)]
@@ -396,10 +383,10 @@ final class SelfCheck {
     private func swiping() async {
         note("— Swipe")
         for direction in [Direction.right, .left, .up, .down, .right] {
-            guard let expected = workspaces.neighbor(direction.opposite) else { continue }
-            swipe.onSwipe?(direction)
-            let took = await wait(1, for: { [workspaces] in workspaces.model.activeIndex == expected })
-            check(took != nil, "\(direction) → \(workspaces.model.active.name)")
+            guard let expected = Core.neighbor(direction.opposite) else { continue }
+            Core.send(.swipe, Int(direction.rawValue))
+            let took = await wait(1, for: { [self] in activeIndex == expected })
+            check(took != nil, "\(direction) → \(active.name)")
             await settled("swipe")
         }
     }
@@ -408,13 +395,13 @@ final class SelfCheck {
     private func picturing() async {
         guard CGPreflightScreenCaptureAccess() else { return note("— No permission for previews") }
         note("— Previews")
-        for (index, workspace) in workspaces.model.workspaces.enumerated() where workspaces.isOpen(workspace) {
-            workspaces.go(to: index)
-            let took = await wait(3, for: { [previews] in previews.image(of: .workspace(workspace.name)) != nil })
-            let ready = await wait(3, for: { [previews, windows] in
-                windows.visible().allSatisfy { previews.image(of: .window($0.id)) != nil }
+        for (index, workspace) in workspaces.enumerated() where isOpen(workspace) {
+            Core.send(.go, index)
+            let took = await wait(3, for: { [self] in previews.image(of: .workspace(workspace.name)) != nil })
+            let ready = await wait(3, for: { [self] in
+                Core.windows.allSatisfy { previews.image(of: .window($0.id)) != nil }
             })
-            check(took != nil && ready != nil, "\(workspace.name), windows: \(windows.visible().count)")
+            check(took != nil && ready != nil, "\(workspace.name), windows: \(Core.windows.count)")
             await checkPlace()
         }
         await pause(0.6)
@@ -425,13 +412,13 @@ final class SelfCheck {
         guard let size = NSScreen.main?.frame.size else { return }
         await pause(0.8)
         // The smaller ones don't leave a clear mark in the picture.
-        let frames = windows.visible().map(\.frame).filter { $0.width > 200 && $0.height > 200 }
+        let frames = Core.windows.map(\.frame).filter { $0.width > 200 && $0.height > 200 }
         guard let first = frames.first else { return }
         let real = frames.dropFirst().reduce(first) { $0.union($1) }
         let image = await withCheckedContinuation { next in
             previews.takeScene(size: size, within: 1) { next.resume(returning: $0) }
         }
-        guard let seen = box(of: image, size: size) else { return fail("no picture of \(workspaces.model.active.name)") }
+        guard let seen = box(of: image, size: size) else { return fail("no picture of \(active.name)") }
         let isInPlace = abs(seen.minX - real.minX) < 4 && abs(seen.minY - real.minY) < 4
             && abs(seen.maxX - real.maxX) < 4 && abs(seen.maxY - real.maxY) < 4
         check(isInPlace, "   the picture is over the windows (\(seen) and \(real))")
@@ -440,18 +427,18 @@ final class SelfCheck {
     /// Edits the real workspaces with the mouse and leaves the file as it was.
     private func rearranging() async {
         note("— Editing in the panel")
-        guard let original = try? Data(contentsOf: ConfigStore.file) else { return fail("cannot read config.json") }
+        guard let original = try? Data(contentsOf: Core.file) else { return fail("cannot read config.json") }
         let before = config
         await rearrange(from: before)
-        overview.close()
-        try? original.write(to: ConfigStore.file, options: .atomic)
-        check(await wait(2, for: { [store] in store.config == before }) != nil, "everything is back as it was")
+        Core.send(.closeOverview)
+        try? original.write(to: Core.file, options: .atomic)
+        check(await wait(2, for: { [self] in config == before }) != nil, "everything is back as it was")
         await pause(0.6)
     }
 
     private func rearrange(from before: Config) async {
-        guard let shortcut = config.shortcuts.overview.first, await openOverview(with: shortcut) else { return }
-        let grid = overview.grid
+        guard let shortcut = config.shortcuts.panel.first, await openOverview(with: shortcut) else { return }
+        let grid = panel.grid
         let front = NSWorkspace.shared.frontmostApplication
         let last = before.workspaces.count
 
@@ -471,7 +458,7 @@ final class SelfCheck {
         } else {
             fail("double-click does not allow renaming")
         }
-        guard overview.isOpen else { return fail("the panel closed by itself") }
+        guard isPanelOpen else { return fail("the panel closed by itself") }
 
         // "Rename" is the first item. Menus can't be found on screen to click them.
         let spot = grid.center(of: .tile(last))
@@ -493,7 +480,7 @@ final class SelfCheck {
         }
 
         // Closed apps first, so nothing moves on screen, and then one that is open here.
-        let here = workspaces.model.active.name
+        let here = active.name
         let assigned = before.workspaces.flatMap { workspace in
             workspace.apps.sorted { $0.value < $1.value }.map { (id: $0.key, name: $0.value, isHere: workspace.name == here) }
         }
@@ -518,16 +505,16 @@ final class SelfCheck {
 
         await drag(from: grid.center(of: .tile(last)), to: grid.center(of: .tile(0)))
         check(await wait(1, for: { [self] in config.workspaces[0].name == "renamed" }) != nil, "dragging a workspace changes the order")
-        check(workspaces.model.active.name == here, "and you stay in \(here)")
+        check(active.name == here, "and you stay in \(here)")
         await pause(0.3)
-        overview.remove(0)
+        Core.send(.removeWorkspace, 0)
         check(config.workspaces.map(\.name) == before.workspaces.map(\.name), "delete a workspace")
-        check(overview.isOpen, "the panel is still open")
+        check(isPanelOpen, "the panel is still open")
     }
 
     /// Types a name and Return, but only once the panel has the keyboard.
     private func type(_ text: String) async -> Bool {
-        guard await wait(1, for: { [overview] in overview.panel.isKeyWindow && NSApplication.shared.isActive }) != nil else {
+        guard await wait(1, for: { [self] in panel.panel.glass.isKeyWindow && NSApplication.shared.isActive }) != nil else {
             return false
         }
         await pause(0.1)
@@ -543,27 +530,27 @@ final class SelfCheck {
     /// Edits the real file and leaves it as it was.
     private func editing() async {
         note("— Editing config.json")
-        guard let original = try? Data(contentsOf: ConfigStore.file) else { return fail("cannot read config.json") }
+        guard let original = try? Data(contentsOf: Core.file) else { return fail("cannot read config.json") }
         let before = config
         var changed = config
         changed.swipeFingers = before.swipeFingers == 4 ? 3 : 4
-        try? changed.json().write(to: ConfigStore.file, options: .atomic)
-        check(await wait(2, for: { [store] in store.config == changed }) != nil, "a change applies on save")
-        try? Data("{ \"workspaces\": [".utf8).write(to: ConfigStore.file, options: .atomic)
-        let warned = await wait(2, for: { [store] in store.problem != nil }) != nil
+        try? changed.json().write(to: Core.file, options: .atomic)
+        check(await wait(2, for: { [self] in config == changed }) != nil, "a change applies on save")
+        try? Data("{ \"workspaces\": [".utf8).write(to: Core.file, options: .atomic)
+        let warned = await wait(2, for: { Core.problem != nil }) != nil
         check(warned && config == changed, "a mistake is reported and breaks nothing")
-        try? original.write(to: ConfigStore.file, options: .atomic)
-        check(await wait(2, for: { [store] in store.problem == nil && store.config == before }) != nil, "fixing it leaves everything the same")
+        try? original.write(to: Core.file, options: .atomic)
+        check(await wait(2, for: { [self] in Core.problem == nil && config == before }) != nil, "fixing it leaves everything the same")
     }
 
     /// Waits for the screen to show the active workspace and nothing else.
     private func settled(_ what: String, since began: Date? = nil, isArriving: Bool = true) async {
-        let model = workspaces.model
+        let index = activeIndex
         let hasWindows = { [self] in isArriving && !mine().isEmpty }
-        let isClean = { [self] in !onScreen().contains { model.visibility(of: $0) == .hidden } }
+        let isClean = { [self] in !onScreen().contains { Core.isHidden($0) } }
         let isFront = { [self] in
             guard hasWindows() else { return true }
-            return onScreen().first.map { model.visibility(of: $0) != .hidden } ?? false
+            return onScreen().first.map { !Core.isHidden($0) } ?? false
         }
         let didFront = await wait(1.5, for: isFront) != nil
         let front = didFront ? began.map { Date().timeIntervalSince($0) } : nil
@@ -571,12 +558,12 @@ final class SelfCheck {
         let clean = began.map { Date().timeIntervalSince($0) }
         // Late surprises count too: an app that comes back, or one that steals the focus.
         await pause(0.6)
-        let stayed = workspaces.model.activeIndex == model.activeIndex && isClean() && isFront()
-        let shown = apps(in: model.active).allSatisfy { app in
-            model.visibility(of: app.bundleIdentifier ?? "") != .shown || !app.isHidden
+        let stayed = activeIndex == index && isClean() && isFront()
+        let shown = apps(in: workspaces[index]).allSatisfy { app in
+            !Core.isShown(app.bundleIdentifier ?? "") || !app.isHidden
         }
         let focus = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
-        let hasFocus = !hasWindows() || model.visibility(of: focus) != .hidden
+        let hasFocus = !hasWindows() || !Core.isHidden(focus)
 
         var detail = ""
         if let front, let clean { detail = " (in front \(ms(front)), clean \(ms(clean)))" }
@@ -610,19 +597,21 @@ final class SelfCheck {
 
     private var open: Set<String> { Set(running.compactMap(\.bundleIdentifier)) }
 
+    private func isOpen(_ workspace: Config.Workspace) -> Bool { !apps(in: workspace).isEmpty }
+
     /// Open apps of a workspace, by name.
-    private func apps(in workspace: Workspace) -> [NSRunningApplication] {
+    private func apps(in workspace: Config.Workspace) -> [NSRunningApplication] {
         running.filter { workspace.apps[$0.bundleIdentifier ?? ""] != nil }
             .sorted { ($0.localizedName ?? "") < ($1.localizedName ?? "") }
     }
 
     /// Windows of the active workspace, front to back.
-    private func mine() -> [WindowInfo] {
-        windows.visible().filter { workspaces.model.active.apps[$0.bundleID] != nil }
+    private func mine() -> [Core.Window] {
+        Core.windows.filter { active.apps[$0.bundleID] != nil }
     }
 
     private func names(_ ids: [CGWindowID]) -> String {
-        let owners = Dictionary(windows.visible().map { ($0.id, $0.pid) }, uniquingKeysWith: { first, _ in first })
+        let owners = Dictionary(Core.windows.map { ($0.id, $0.pid) }, uniquingKeysWith: { first, _ in first })
         return ids.map { id in
             owners[id].flatMap { NSRunningApplication(processIdentifier: $0)?.localizedName } ?? "?"
         }.joined(separator: ", ")

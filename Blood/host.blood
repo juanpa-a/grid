@@ -1,0 +1,106 @@
+/// What Grid asks of its Swift half, which draws.
+namespace grid
+
+/// The main display, and what decides whether an animation is welcome.
+@repr(C) @derive(Copy)
+pub struct Screen {
+    size: Size = Size { width: 0.0, height: 0.0 }
+    /// Without the Dock and the menu bar. It counts from the bottom, like AppKit.
+    area: Rect = Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+    displays: u64 = 0
+    is_full_screen: bool = false
+    reduces_motion: bool = false
+    /// The welcome message is open.
+    is_modal: bool = false
+}
+
+/// What a picture shows. The Swift side keeps the pictures; this side only knows their age.
+pub const SHOT_WINDOW: u32 = 0
+/// The whole screen, taken while this workspace is the active one.
+pub const SHOT_WORKSPACE: u32 = 1
+/// Only its windows, with nothing behind them and at full size.
+pub const SHOT_SCENE: u32 = 2
+/// What is behind the windows, also at full size.
+pub const SHOT_DESKTOP: u32 = 3
+
+@repr(C) @derive(Copy)
+pub struct ShotRequest { kind: u32, window: u32, size: Size }
+
+pub const PANEL_WINDOWS: u32 = 0
+pub const PANEL_WORKSPACES: u32 = 1
+
+@repr(C) @derive(Copy)
+pub struct Tile {
+    frame: Rect
+    window: u32 = 0
+    /// Whose icon to show. A workspace has a symbol instead.
+    pid: i32 = 0
+    /// Drawn at the end of the title. 0 is none.
+    number: u32 = 0
+    has_preview: bool = true
+    is_dimmed: bool = false
+}
+
+@repr(C)
+pub struct Panel {
+    /// On screen, counting from the bottom.
+    frame: Rect
+    /// Empty if there is none.
+    tray: Rect
+    footer: f64
+    selected: u64
+}
+
+extern service Host {
+    fn screen(mut out: Screen) = "host_screen"
+
+    /// When it was taken, or a negative number if there is none.
+    fn shot_time(kind: u32, window: u32, workspace: [u8]) -> f64 = "host_shot_time"
+    fn refresh(requests: [ShotRequest], max_age: f64) = "host_refresh"
+    /// The answer comes later, with the same number, through `grid_scene_taken`.
+    fn take_scene(number: u64, limit: f64) = "host_take_scene"
+    fn set_workspace(name: [u8]) = "host_set_workspace"
+    fn rename_shots(old: [u8], new: [u8]) = "host_rename_shots"
+    fn forget_workspace(name: [u8]) = "host_forget_workspace"
+    fn forget_screens() = "host_forget_screens"
+    fn forget_shots() = "host_forget_shots"
+
+    fn map_open(workspace: [u8]) = "host_map_open"
+    fn map_travel(direction: u32, workspace: [u8], has_picture: bool, duration: f64) = "host_map_travel"
+    fn map_fade(duration: f64) = "host_map_fade"
+    fn map_close() = "host_map_close"
+
+    /// A panel is told tile by tile, and `panel_show` puts them all on screen at once.
+    fn panel_begin(panel: u32) = "host_panel_begin"
+    fn panel_tile(tile: Tile, title: [u8], symbol: [u8]) = "host_panel_tile"
+    /// Goes in the last tile, or in the tray.
+    fn panel_badge(app: [u8], name: [u8], is_open: bool, in_tray: bool) = "host_panel_badge"
+    fn panel_show(panel: Panel, label: [u8]) = "host_panel_show"
+    fn panel_select(panel: u32, index: u64) = "host_panel_select"
+    fn panel_hide(panel: u32) = "host_panel_hide"
+    fn panel_forget(panel: u32) = "host_panel_forget"
+    fn rename_tile(index: u64) = "host_rename_tile"
+    fn take_keyboard(on: bool) = "host_take_keyboard"
+    fn watch_clicks(on: bool) = "host_watch_clicks"
+
+    fn learn_icon(pid: i32) = "host_learn_icon"
+    fn want_icon(app: [u8]) = "host_want_icon"
+    fn read_icons() = "host_read_icons"
+    fn has_icon(app: [u8]) -> bool = "host_has_icon"
+
+    fn activate_self() = "host_activate_self"
+    fn show_in_menu_bar(name: [u8], icon: [u8]) = "host_show_in_menu_bar"
+    /// A call found the box out. If that is because of a mistake in this half, it ends the app and says which.
+    fn was_busy() = "host_was_busy"
+}
+
+pub fn main_screen() -> Screen needs { Host } {
+    let s = Screen {}
+    Host.screen(mut s)
+    s
+}
+
+pub fn scene_time(workspace: str) -> Option<f64> needs { Host } {
+    let t = Host.shot_time(SHOT_SCENE, 0, std.bytes.of_str(workspace))
+    if t < 0.0 { .None } else { .Some(t) }
+}

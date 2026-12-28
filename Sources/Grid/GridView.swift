@@ -1,5 +1,4 @@
 import AppKit
-import Core
 
 /// The tiles of a panel and the highlight that marks the chosen one.
 @MainActor
@@ -7,7 +6,7 @@ class GridView: NSView {
     var onHover: ((Int) -> Void)?
     var onClick: ((Int) -> Void)?
 
-    private(set) var gridLayout = GridLayout(shapes: [], limit: .zero)
+    private(set) var gridLayout = PanelLayout()
     private(set) var tiles: [TileView] = []
     private let highlight = CALayer()
     private var mouseOrigin: CGPoint?
@@ -30,7 +29,7 @@ class GridView: NSView {
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    func show(_ contents: [Tile], layout: GridLayout) {
+    func show(_ contents: [Tile], layout: PanelLayout) {
         gridLayout = layout
         mouseOrigin = NSEvent.mouseLocation
         while tiles.count < contents.count {
@@ -72,9 +71,6 @@ class GridView: NSView {
         highlight.frame = frame
         CATransaction.commit()
     }
-
-    /// The tile above or below.
-    func row(from index: Int, by delta: Int) -> Int { gridLayout.moveRow(from: index, by: delta) }
 
     /// Ignores a pointer that happens to rest where the panel opens.
     override func mouseMoved(with event: NSEvent) {

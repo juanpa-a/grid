@@ -1,0 +1,147 @@
+/// Connects every part: what each event does.
+namespace grid
+
+/// Puts the config to work.
+pub fn configure(mut g: Grid) needs { Mac, Host } {
+    replace_workspaces(mut g, g.store.config.workspaces.clone(), .None)
+    set_window_shortcut(g, g.store.config.shortcuts.windows)
+    set_fingers(mut g, if g.is_away { 0 } else { g.store.config.swipe_fingers })
+    remove_hotkeys(mut g, false)
+    // Behind the lock screen, the shortcuts would take part of the password.
+    if g.is_away { return }
+    let s = g.store.config.shortcuts.clone()
+    // With nowhere to go, these keys are more useful to other apps.
+    if g.store.config.workspaces.len() > 1 {
+        for d in DIRECTIONS { add_hotkey(mut g, s.of(d), .Move { direction: d }, false) }
+    }
+    for o in s.overview { add_hotkey(mut g, o, .ToggleOverview, false) }
+}
+
+pub fn run_command(mut g: Grid, command: Command) needs { Mac, Host } {
+    match command {
+        .Move { direction } => walk(mut g, direction)
+        .ToggleOverview => toggle_overview(mut g)
+        .Point { direction } => point_toward(mut g, direction)
+        .Enter => choose_workspace(mut g, g.overview.index)
+        .Close => close_overview(mut g)
+        .Number { index } => choose_workspace(mut g, index)
+    }
+}
+
+pub fn walk(mut g: Grid, direction: Direction) needs { Mac, Host } {
+    if g.overview.is_open { point_toward(mut g, direction) } else { move_to(mut g, direction) }
+}
+
+/// The modifier goes down a moment before the letter, long enough to have everything done by then.
+pub fn get_ready(mut g: Grid, held: u32) needs { Mac, Host } {
+    if held == 0 || g.is_away || g.overview.is_open || g.model.workspaces.len() < 2 { return }
+    for d in DIRECTIONS {
+        let s = g.store.config.shortcuts.of(d)
+        if !s.is_off() && s.modifiers == held { return prepare_slide(mut g) }
+    }
+}
+
+pub fn workspace_changed(mut g: Grid) needs { Mac, Host } {
+    Host.set_workspace(std.bytes.of_str(g.model.active().name))
+    Host.show_in_menu_bar(std.bytes.of_str(g.model.active().name), std.bytes.of_str(g.model.active().icon))
+    warm_up_later(mut g)
+}
+
+pub fn warm_up_later(mut g: Grid) needs { Mac } { after(mut g, .WarmUp, 0.35) }
+
+/// After each change, takes the pictures the next opening will need.
+priv fn warm_up(mut g: Grid) needs { Mac, Host } {
+    if g.is_away || g.overview.is_open || g.slide.is_showing || !(g.switcher is .None) { return }
+    want_icons(mut g)
+    find_ghosts(mut g)
+    let size = main_screen().size
+    let requests: Vec<ShotRequest> = [
+        ShotRequest { kind: SHOT_DESKTOP, window: 0, size }, ShotRequest { kind: SHOT_WORKSPACE, window: 0, size },
+    ]
+    let windows = visible(mut g)
+    for i in 0..windows.len() {
+        let w = windows[i]
+        if i > 0 && Host.shot_time(SHOT_WINDOW, w.id, []) >= 0.0 { continue }
+        requests.push(ShotRequest { kind: SHOT_WINDOW, window: w.id, size: Size { width: w.frame.width, height: w.frame.height } })
+    }
+    Host.refresh(requests, 3.0)
+}
+
+/// Nobody is looking, so no picture is kept.
+pub fn set_away(mut g: Grid, is_away: bool) needs { Mac, Host } {
+    if is_away == g.is_away { return }
+    g.is_away = is_away
+    configure(mut g)
+    if !is_away { return warm_up_later(mut g) }
+    cancel(mut g, .WarmUp)
+    close_overview(mut g)
+    end_session(mut g)
+    Host.panel_forget(PANEL_WORKSPACES)
+    Host.panel_forget(PANEL_WINDOWS)
+    g.slide.ready = .None
+    Host.forget_shots()
+}
+
+/// Keeps an eye on the permission: it can be granted or taken away at any moment.
+priv fn listen(mut g: Grid) needs { Mac } {
+    if Mac.is_trusted() {
+        g.is_listening = start_keys(g)
+        // It relies on something undocumented. If that breaks, the rest goes on.
+        start_swipe(mut g)
+    } else {
+        g.is_listening = false
+        stop_keys(g)
+        stop_swipe(mut g)
+    }
+    after(mut g, .Listen, 1.0)
+}
+
+pub fn start(mut g: Grid) needs { Mac, Host } {
+    settle(mut g, false, false)
+    configure(mut g)
+    workspace_changed(mut g)
+    watch_file(mut g)
+    listen(mut g)
+}
+
+pub fn time_came(mut g: Grid, slot: Slot) needs { Mac, Host } {
+    match slot {
+        .Settle => settle(mut g, g.switching.is_focusing, g.switching.is_retry)
+        .Leave => leave(mut g)
+        .Slide => slide_step(mut g)
+        .SceneLimit => depart(mut g, false)
+        .WarmUp => warm_up(mut g)
+        .Listen => listen(mut g)
+        .Reveal => reveal(mut g)
+        .WatchKeys => watch_keys(mut g)
+        .ReadFile => {
+            if g.store.load() { configure(mut g) }
+            watch_file(mut g)
+        }
+        .TakePicture => take_picture(g, 0.0)
+    }
+}
+
+/// What the other threads left for this one.
+pub fn drain(mut g: Grid) needs { Mac, Host } {
+    let s = take_side(g.side)
+    let keys = std.mem.take(mut s.keys)
+    let hunts: Vec<GhostHunt> = []
+    while s.ghosts.find_index({ h => h.is_done }) is .Some(i) {
+        if s.ghosts.try_remove(i) is .Some(h) { hunts.push(move h) }
+    }
+    put_side(g.side, move s)
+    for h in hunts {
+        for app in h.apps { for id in app.1 { let _ = g.apps.ghosts.remove(id) } }
+        for id in h.ghosts { let _ = g.apps.ghosts.insert(id) }
+    }
+    for k in keys {
+        match k {
+            .Switcher { action } => {
+                close_overview(mut g)
+                switcher_action(mut g, action)
+            }
+            .Modifiers { held } => get_ready(mut g, held)
+        }
+    }
+}

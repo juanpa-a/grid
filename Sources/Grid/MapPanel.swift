@@ -1,5 +1,4 @@
 import AppKit
-import Core
 
 /// Covers the screen under the Dock and the menu bar. The desktop stays still and the map moves over it.
 @MainActor
@@ -44,7 +43,7 @@ final class MapPanel: NSPanel {
     }
 
     /// Looks exactly like the screen it covers.
-    func open(on screen: NSScreen, desktop picture: CGImage, at name: String, _ scene: CGImage) {
+    func open(on screen: NSScreen, desktop picture: CGImage?, at name: String, _ scene: CGImage?) {
         setFrame(screen.frame, display: false)
         withoutAnimation {
             clear()

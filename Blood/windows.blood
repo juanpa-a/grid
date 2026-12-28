@@ -1,0 +1,115 @@
+/// Reads the open apps and the visible windows.
+namespace grid
+
+pub struct App { app: Ref, id: str, name: str }
+
+@derive(Eq)
+pub struct Running { pid: i32, id: str, app: Ref }
+
+@derive(Eq)
+pub struct Window { id: u32, pid: i32, bundle: str, title: str, frame: Rect }
+
+pub struct Apps {
+    known: Map<i32, App>
+    /// Apps with a place in the Dock. Asking macOS takes a while and one switch needs them several times.
+    running: Vec<Running> = []
+    open: Set<str>
+    read_at: f64 = -1000.0
+    /// Windows on screen that nobody can see.
+    ghosts: Set<u32>
+}
+
+pub fn Apps.new() -> Apps { Apps { known: Map.new(), open: Set.new(), ghosts: Set.new() } }
+
+/// Whether the app of this process is known, after looking for it.
+priv fn learn(mut g: Grid, pid: i32) -> bool needs { Mac, Host } {
+    if g.apps.known.get_view(pid) is .Some(known) {
+        // macOS reuses the numbers of the ones that quit.
+        if !Mac.is_terminated(known.app) { return true }
+        forget_app(mut g, pid)
+    }
+    let .Some(app) = Mac.app(Mac.app_class(), pid) else { return false }
+    let _ = Mac.retain(app)
+    g.apps.known.insert(pid, App { app, id: text_of(Mac.bundle(app)), name: text_of(Mac.name(app)) })
+    if Mac.policy(app) == 0 { Host.learn_icon(pid) }
+    true
+}
+
+pub fn forget_app(mut g: Grid, pid: i32) needs { Mac } {
+    if g.apps.known.remove(pid) is .Some(gone) { Mac.release(gone.app) }
+}
+
+pub fn read_apps(mut g: Grid) needs { Mac, Host } {
+    let list = Mac.running_apps(Mac.workspace(Mac.workspace_class()))
+    g.apps.running.clear()
+    g.apps.open.clear()
+    for i in 0..Mac.count(list) {
+        let .Some(app) = Mac.item(list, i) else { continue }
+        if Mac.policy(app) != 0 { continue }
+        let pid = Mac.pid(app)
+        if !learn(mut g, pid) { continue }
+        let .Some(known) = g.apps.known.get_view(pid) else { continue }
+        if known.id.len() == 0 { continue }
+        let one = Running { pid, id: known.id.clone(), app: known.app }
+        let _ = g.apps.open.insert(one.id.clone())
+        g.apps.running.push(move one)
+    }
+    g.apps.read_at = now()
+}
+
+/// What was read less than a second ago is still true, unless macOS said otherwise.
+pub fn check_apps(mut g: Grid) needs { Mac, Host } {
+    if now() - g.apps.read_at > 1.0 { read_apps(mut g) }
+}
+
+/// Straight from the WindowServer, front to back. That order is the most-recently-used order, so there is
+/// no history to track or to fall out of sync. Apps of other workspaces are hidden, except for a moment
+/// right after a switch.
+pub fn visible(mut g: Grid) -> Vec<Window> needs { Mac, Host } {
+    let found = on_screen(mut g)
+    found.retain { w => !g.apps.ghosts.contains(w.id) }
+    found
+}
+
+pub fn on_screen(mut g: Grid) -> Vec<Window> needs { Mac, Host } {
+    let found: Vec<Window> = []
+    // Only the ones on screen, without the desktop.
+    let .Some(list) = Mac.windows(1 | 16, 0) else { return found }
+    let names = g.names
+    for i in 0..Mac.count(list) {
+        let .Some(w) = Mac.item(list, i) else { continue }
+        if whole(w, names.layer) != Option.Some(0i64) || (decimal(w, names.alpha) ?? 1.0) <= 0.01 { continue }
+        let .Some(bounds) = Mac.value(w, names.bounds) else { continue }
+        let frame = Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+        if !Mac.rect(bounds, mut frame) || frame.width < 100.0 || frame.height < 60.0 { continue }
+        let id = (whole(w, names.number) ?? 0).to_u32()
+        let pid = (whole(w, names.owner) ?? 0).to_i32()
+        if !learn(mut g, pid) { continue }
+        let .Some(app) = g.apps.known.get_view(pid) else { continue }
+        if Mac.policy(app.app) != 0 || Mac.is_hidden(app.app) { continue }
+        let title = text_of(Mac.value(w, names.title))
+        if title.len() == 0 { title = app.name.clone() }
+        found.push(Window { id, pid, bundle: app.id.clone(), title: move title, frame })
+    }
+    Mac.release(list)
+    found
+}
+
+/// The windows of an app and the ones that turned out to be real.
+pub struct GhostHunt { apps: Vec<(i32, Vec<u32>)>, ghosts: Vec<u32> = [], is_done: bool = false }
+
+/// Some apps keep invisible or helper windows on screen. Accessibility tells them apart, and since
+/// it can be slow it runs in the background and only updates what the next opening skips.
+pub fn find_ghosts(mut g: Grid) needs { Mac, Host } {
+    let hunt = GhostHunt { apps: [] }
+    for w in on_screen(mut g) {
+        match hunt.apps.find_index({ a => a.0 == w.pid }) {
+            .Some(i) => hunt.apps[i].1.push(w.id)
+            .None => hunt.apps.push((w.pid, [w.id]))
+        }
+    }
+    let s = take_side(g.side)
+    s.ghosts.push(move hunt)
+    put_side(g.side, move s)
+    Mac.run(Mac.queue(0x19, 0), g.side, Mac.on_find_ghosts())
+}

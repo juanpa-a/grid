@@ -1,5 +1,4 @@
 import AppKit
-import Core
 
 /// One thing to choose in a panel: a window or a workspace.
 struct Tile {
@@ -8,7 +7,6 @@ struct Tile {
     var icon: NSImage?
     /// Drawn at the end of the title.
     var hint = ""
-    var size: CGSize
     var preview: CGImage?
     var badges: [Badge] = []
     var isDimmed = false
@@ -97,11 +95,11 @@ final class TileView: NSView {
 
     /// Without a picture yet, the icon takes its place.
     private func place() {
-        let inset = GridLayout.inset
+        let inset = metrics.inset
         let width = bounds.width - inset * 2
         let body = CGRect(
-            x: inset, y: inset + GridLayout.header,
-            width: width, height: bounds.height - inset * 2 - GridLayout.header - footer
+            x: inset, y: inset + metrics.header,
+            width: width, height: bounds.height - inset * 2 - metrics.header - footer
         )
         preview.frame = body
         effectiveAppearance.performAsCurrentDrawingAppearance {

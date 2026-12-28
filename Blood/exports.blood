@@ -1,0 +1,354 @@
+/// The doors: everything that macOS or the Swift half can call. Each one opens the box, does one thing and
+/// puts it back. While it is out nobody else can come in: those get 0 and the Swift side asks again.
+namespace grid
+
+priv fn text(bytes: [u8]) -> str { bytes.to_str() ?? "" }
+
+@export("grid_new")
+pub fn new(path: [u8]) -> u64 needs { Mac, Host } {
+    let .Some(names) = Names.new() else { return 0 }
+    let store = Store.open(text(path))
+    let machine = HotkeyMachine.new(store.config.shortcuts.windows)
+    let side = std.hot.box_new_shared(Side { main: 0, sky: SkyLight.load(), machine, modes: names.common })
+    let workspaces = store.config.workspaces.clone()
+    let g = Grid {
+        me: 0, side, names, store: move store, apps: Apps.new(), switching: Switching.new(), slide: Slide {},
+        overview: Overview { layout: GridLayout {} }, keys: Keys { swipe: SwipeTracker { fingers: 0 } },
+        model: WorkspaceModel.new([Workspace { name: "" }], .None, Set.new()),
+    }
+    read_apps(mut g)
+    g.model = WorkspaceModel.new(move workspaces, frontmost_bundle(), g.apps.open)
+    std.hot.box_new(move g)
+}
+
+/// Starts to work. Apart from `new`, because it needs to know where the box is.
+@export("grid_start")
+pub fn begin(raw: u64) -> u8 needs { Mac, Host } {
+    let .Some(g) = std.hot.try_box_take<Grid>(raw) else { return 0 }
+    g.me = raw
+    let s = take_side(g.side)
+    s.main = raw
+    put_side(g.side, move s)
+    start(mut g)
+    std.hot.box_put<Grid>(raw, move g)
+    1
+}
+
+/// With `shows_apps`, the ones of the other workspaces come back.
+@export("grid_stop")
+pub fn stop(raw: u64, shows_apps: bool) -> u8 needs { Mac, Host } {
+    let .Some(g) = std.hot.try_box_take<Grid>(raw) else { return 0 }
+    stop_keys(g)
+    stop_swipe(mut g)
+    if shows_apps { show_everything(mut g) }
+    std.hot.box_put<Grid>(raw, move g)
+    1
+}
+
+/// Something that happened outside and has no text.
+pub const EVENT_APPS_CHANGED: u32 = 0
+pub const EVENT_APP_QUIT: u32 = 1
+pub const EVENT_AWAY: u32 = 2
+pub const EVENT_SCREENS_CHANGED: u32 = 3
+pub const EVENT_ICONS_READ: u32 = 4
+pub const EVENT_SCENE_TAKEN: u32 = 5
+pub const EVENT_CLICK_OUTSIDE: u32 = 6
+pub const EVENT_HOVER: u32 = 7
+pub const EVENT_CLICK: u32 = 8
+pub const EVENT_TYPING: u32 = 9
+pub const EVENT_ADD: u32 = 10
+pub const EVENT_MOVE_WORKSPACE: u32 = 11
+pub const EVENT_REMOVE_WORKSPACE: u32 = 12
+pub const EVENT_MENU_OPENS: u32 = 13
+pub const EVENT_MENU_CLOSED: u32 = 14
+pub const EVENT_GO: u32 = 15
+pub const EVENT_SWIPE: u32 = 16
+pub const EVENT_RENAME_TILE: u32 = 17
+pub const EVENT_CLOSE_OVERVIEW: u32 = 18
+
+@export("grid_event")
+pub fn event(raw: u64, kind: u32, a: i64, b: i64) -> u8 needs { Mac, Host } {
+    let .Some(g) = std.hot.try_box_take<Grid>(raw) else { return 0 }
+    let n = std.num.max(a, 0).to_u64()
+    let m = std.num.max(b, 0).to_u64()
+    match kind {
+        EVENT_APPS_CHANGED => g.apps.read_at = -1000.0
+        EVENT_APP_QUIT => forget_app(mut g, a.to_i32())
+        EVENT_AWAY => set_away(mut g, a != 0)
+        EVENT_SCREENS_CHANGED => {
+            Host.forget_screens()
+            warm_up_later(mut g)
+        }
+        EVENT_ICONS_READ => if g.overview.is_open { show_overview(mut g) }
+        EVENT_SCENE_TAKEN => scene_taken(mut g, n, b != 0)
+        EVENT_CLICK_OUTSIDE => if g.overview.is_open { clicked_outside(mut g) }
+        EVENT_HOVER => if a == PANEL_WINDOWS.to_i64() { select_window(mut g, m) } else { point_at(mut g, m) }
+        EVENT_CLICK => if a == PANEL_WINDOWS.to_i64() {
+            select_window(mut g, m)
+            commit_session(mut g)
+            reset_keys(g)
+        } else { choose_workspace(mut g, m) }
+        EVENT_TYPING => if g.overview.is_open || a == 0 { typing(mut g, a != 0) }
+        EVENT_ADD => add_workspace(mut g)
+        EVENT_MOVE_WORKSPACE => {
+            g.overview.index = m
+            let c = g.store.config.clone()
+            c.move_workspace(n, m)
+            edit(mut g, move c)
+        }
+        EVENT_REMOVE_WORKSPACE => remove_workspace(mut g, n)
+        EVENT_MENU_OPENS => {
+            point_at(mut g, n)
+            remove_hotkeys(mut g, true)
+        }
+        EVENT_MENU_CLOSED => if g.overview.is_open && !g.overview.is_typing { take_panel_keys(mut g) }
+        EVENT_GO => go(mut g, n, true)
+        EVENT_SWIPE => if n < 4 { walk(mut g, DIRECTIONS[n].opposite()) }
+        EVENT_RENAME_TILE => if g.overview.is_open { Host.rename_tile(n) }
+        EVENT_CLOSE_OVERVIEW => close_overview(mut g)
+        _ => ()
+    }
+    std.hot.box_put<Grid>(raw, move g)
+    1
+}
+
+pub const APP_ACTIVATED: u32 = 0
+pub const APP_HIDDEN: u32 = 1
+pub const APP_SHOWN: u32 = 2
+
+@export("grid_app_event")
+pub fn app_event(raw: u64, kind: u32, app: [u8]) -> u8 needs { Mac, Host } {
+    let .Some(g) = std.hot.try_box_take<Grid>(raw) else { return 0 }
+    let id = text(app)
+    match kind {
+        APP_ACTIVATED => {
+            did_activate(mut g, id)
+            warm_up_later(mut g)
+        }
+        APP_HIDDEN => did_hide(mut g, id)
+        APP_SHOWN => {
+            g.model.did_unhide(id)
+            warm_up_later(mut g)
+        }
+        _ => ()
+    }
+    std.hot.box_put<Grid>(raw, move g)
+    1
+}
+
+/// `place` is a workspace, or negative for all of them. With `follows` you go along with the app.
+@export("grid_assign")
+pub fn assign(raw: u64, app: [u8], name: [u8], place: i64, follows: bool) -> u8 needs { Mac, Host } {
+    let .Some(g) = std.hot.try_box_take<Grid>(raw) else { return 0 }
+    let index: Option<u64> = if place < 0 { .None } else { .Some(place.to_u64()) }
+    let c = g.store.config.clone()
+    c.assign(text(app), text(name), index)
+    if follows {
+        // Before saving, which applies the change too but without going along with the app.
+        replace_workspaces(mut g, c.workspaces.clone(), index)
+        if g.store.save(move c) { configure(mut g) }
+    } else { edit(mut g, move c) }
+    std.hot.box_put<Grid>(raw, move g)
+    1
+}
+
+@export("grid_rename")
+pub fn rename(raw: u64, index: u64, name: [u8]) -> u8 needs { Mac, Host } {
+    let .Some(g) = std.hot.try_box_take<Grid>(raw) else { return 0 }
+    rename_workspace(mut g, index, text(name))
+    std.hot.box_put<Grid>(raw, move g)
+    1
+}
+
+@export("grid_set_icon")
+pub fn set_icon(raw: u64, index: u64, icon: [u8]) -> u8 needs { Mac, Host } {
+    let .Some(g) = std.hot.try_box_take<Grid>(raw) else { return 0 }
+    let c = g.store.config.clone()
+    if index < c.workspaces.len() { c.workspaces[index].icon = text(icon) }
+    edit(mut g, move c)
+    std.hot.box_put<Grid>(raw, move g)
+    1
+}
+
+// Questions, for the menus and the end-to-end check
+
+@repr(C) @derive(Copy)
+pub struct Info {
+    active: u64 = 0
+    count: u64 = 0
+    /// Another one if the workspaces were edited.
+    is_new: bool = false
+    is_broken: bool = false
+    has_problem: bool = false
+    is_listening: bool = false
+    is_overview_open: bool = false
+    is_sliding: bool = false
+}
+
+@export("grid_info")
+pub fn info(raw: u64, mut out: Info) -> u8 {
+    let .Some(g) = std.hot.try_box_take<Grid>(raw) else { return 0 }
+    out = Info {
+        active: g.model.active_index, count: g.model.workspaces.len(), is_new: g.store.is_new,
+        is_broken: g.store.is_broken, has_problem: !(g.store.problem is .None), is_listening: g.is_listening,
+        is_overview_open: g.overview.is_open, is_sliding: g.slide.is_showing,
+    }
+    std.hot.box_put<Grid>(raw, move g)
+    1
+}
+
+pub const TEXT_CONFIG: u32 = 0
+pub const TEXT_PROBLEM: u32 = 1
+pub const TEXT_NAME: u32 = 2
+pub const TEXT_ICON: u32 = 3
+
+/// Writes what fits and returns how long it is.
+@export("grid_text")
+pub fn text_out(raw: u64, kind: u32, index: u64, mut out: [u8]) -> u64 {
+    let .Some(g) = std.hot.try_box_take<Grid>(raw) else { return 0 }
+    let has = index < g.model.workspaces.len()
+    let found = match kind {
+        TEXT_CONFIG => g.store.config.to_json()
+        TEXT_PROBLEM => match g.store.problem { .Some(p) => p.clone(), .None => "" }
+        TEXT_NAME => if has { g.model.workspaces[index].name.clone() } else { "" }
+        TEXT_ICON => if has { g.model.workspaces[index].icon.clone() } else { "" }
+        _ => ""
+    }
+    std.hot.box_put<Grid>(raw, move g)
+    let bytes = std.bytes.of_str(found)
+    for i in 0..std.num.min(bytes.len(), out.len()) { out[i] = bytes[i] }
+    bytes.len()
+}
+
+/// The workspace of an app, or -1 if it shows in all of them.
+@export("grid_owner")
+pub fn owner(raw: u64, app: [u8]) -> i64 {
+    let .Some(g) = std.hot.try_box_take<Grid>(raw) else { return -1 }
+    let found = g.model.owner(text(app))
+    std.hot.box_put<Grid>(raw, move g)
+    match found { .Some(i) => i.to_i64(), .None => -1 }
+}
+
+/// 0 if it shows, 1 if it hides and 2 if nobody touches it.
+@export("grid_visibility")
+pub fn visibility(raw: u64, app: [u8]) -> u32 {
+    let .Some(g) = std.hot.try_box_take<Grid>(raw) else { return 2 }
+    let found = g.model.visibility(text(app))
+    std.hot.box_put<Grid>(raw, move g)
+    match found { .Shown => 0, .Hidden => 1, .Untouched => 2 }
+}
+
+/// The workspace in that direction, or -1.
+@export("grid_neighbor")
+pub fn neighbor_of(raw: u64, direction: u32) -> i64 needs { Mac, Host } {
+    let .Some(g) = std.hot.try_box_take<Grid>(raw) else { return -1 }
+    let found: Option<u64> = if direction < 4 { neighbor(mut g, DIRECTIONS[direction.to_u64()]) } else { .None }
+    std.hot.box_put<Grid>(raw, move g)
+    match found { .Some(i) => i.to_i64(), .None => -1 }
+}
+
+@repr(C) @derive(Copy)
+pub struct WindowRow { id: u32, pid: i32, frame: Rect }
+
+/// The visible windows, front to back. Writes the ones that fit and returns how many there are.
+@export("grid_windows")
+pub fn windows_out(raw: u64, mut out: [WindowRow]) -> u64 needs { Mac, Host } {
+    let .Some(g) = std.hot.try_box_take<Grid>(raw) else { return 0 }
+    let found = visible(mut g)
+    std.hot.box_put<Grid>(raw, move g)
+    for i in 0..std.num.min(found.len(), out.len()) {
+        out[i] = WindowRow { id: found[i].id, pid: found[i].pid, frame: found[i].frame }
+    }
+    found.len()
+}
+
+@export("grid_focus")
+pub fn focus(raw: u64, window: u32, pid: i32) -> u8 needs { Mac } {
+    let .Some(g) = std.hot.try_box_take<Grid>(raw) else { return 0 }
+    let _ = focus_window(g, window, pid)
+    std.hot.box_put<Grid>(raw, move g)
+    1
+}
+
+/// Which key a shortcut is, or -1 if it isn't one, and its modifiers.
+@export("grid_shortcut")
+pub fn shortcut(written: [u8], mut modifiers: u32) -> i64 {
+    let .Some(s) = Shortcut.parse(text(written)) else { return -1 }
+    modifiers = s.modifiers
+    s.key
+}
+
+/// The measures of a tile that whoever draws it needs too.
+@repr(C) @derive(Copy)
+pub struct Metrics { header: f64, inset: f64, icon: f64 }
+
+@export("grid_metrics")
+pub fn metrics() -> Metrics { Metrics { header: HEADER, inset: INSET, icon: ICON_SIDE } }
+
+@export("grid_icon_rows")
+pub fn icon_rows(count: u64, width: f64) -> IconRows { IconRows.new(count, width) }
+
+@export("grid_icon_frame")
+pub fn icon_frame(rows: IconRows, index: u64) -> Rect { rows.frame(index) }
+
+/// Which icon is there, or -1.
+@export("grid_icon_at")
+pub fn icon_at(rows: IconRows, move point: Point) -> i64 {
+    match rows.index_at(point) { .Some(i) => i.to_i64(), .None => -1 }
+}
+
+// Called by macOS, on the main thread
+
+/// The box was out, so this waits for its next turn instead of getting lost.
+priv fn ask_again(raw: u64, work: std.ffi.CFn<fn(u64)>) needs { Mac, Host } {
+    Host.was_busy()
+    Mac.later(Mac.when(0, 1_000_000), Mac.main_queue(), raw, work)
+}
+
+@c_fn("grid_wake")
+pub fn wake(raw: u64) needs { Mac, Host } {
+    let .Some(g) = std.hot.try_box_take<Grid>(raw) else { return ask_again(raw, Mac.on_wake()) }
+    while next_due(mut g) is .Some(slot) { time_came(mut g, slot) }
+    std.hot.box_put<Grid>(raw, move g)
+}
+
+@c_fn("grid_drain")
+pub fn drain_side(raw: u64) needs { Mac, Host } {
+    let .Some(g) = std.hot.try_box_take<Grid>(raw) else { return ask_again(raw, Mac.on_drain()) }
+    drain(mut g)
+    std.hot.box_put<Grid>(raw, move g)
+}
+
+@c_fn("grid_file_changed")
+pub fn file_changed(raw: u64) needs { Mac, Host } {
+    let .Some(g) = std.hot.try_box_take<Grid>(raw) else { return ask_again(raw, Mac.on_file_changed()) }
+    stop_watching(mut g)
+    after(mut g, .ReadFile, 0.1)
+    std.hot.box_put<Grid>(raw, move g)
+}
+
+@c_fn("grid_file_closed")
+pub fn file_closed(raw: u64) needs { Mac } {
+    let .Some(g) = std.hot.try_box_take<Grid>(raw) else { return }
+    if g.store.closing.try_remove(0) is .Some(file) { let _ = Mac.close(file) }
+    std.hot.box_put<Grid>(raw, move g)
+}
+
+@c_fn("grid_hotkey")
+pub fn hotkey(_next: u64, event: u64, raw: u64) -> i32 needs { Mac, Host } {
+    let .Some(g) = std.hot.try_box_take<Grid>(raw) else { return 0 }
+    if pressed_hotkey(g, event) is .Some(command) { run_command(mut g, command) }
+    std.hot.box_put<Grid>(raw, move g)
+    0
+}
+
+@c_fn("grid_touch")
+pub fn touch(_proxy: u64, kind: u32, event: u64, raw: u64) -> u64 needs { Mac, Host } {
+    let .Some(g) = std.hot.try_box_take<Grid>(raw) else { return event }
+    let t = read_touch(mut g, kind, event)
+    if t.just_landed && !g.overview.is_open && !g.is_away { prepare_slide(mut g) }
+    // Like scrolling: the map follows the fingers, so swiping left brings what is on the right.
+    if t.direction is .Some(d) { walk(mut g, d.opposite()) }
+    std.hot.box_put<Grid>(raw, move g)
+    event
+}

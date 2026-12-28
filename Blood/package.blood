@@ -1,0 +1,28 @@
+/// Everything Grid decides and everything it asks of macOS. The Swift app draws.
+Package {
+    name: "grid"
+    toolchain: "0.0.25"
+    ffi: Ffi { symbols: [
+        "AXIsProcessTrusted", "AXUIElementCopyAttributeValue", "AXUIElementCreateApplication",
+        "AXUIElementPerformAction", "AXUIElementSetMessagingTimeout", "CFArrayGetCount",
+        "CFArrayGetValueAtIndex", "CFDictionaryGetValue", "CFMachPortCreateRunLoopSource",
+        "CFMachPortInvalidate", "CFNumberGetValue", "CFPreferencesGetAppIntegerValue", "CFRelease",
+        "CFRetain", "CFRunLoopAddSource", "CFRunLoopGetCurrent", "CFRunLoopGetMain", "CFRunLoopRun",
+        "CFStringCreateWithBytes", "CFStringGetCString", "CFStringGetLength", "CGEventGetFlags",
+        "CGEventGetIntegerValueField", "CGEventSourceFlagsState", "CGEventSourceSecondsSinceLastEventType",
+        "CGEventTapCreate", "CGEventTapEnable", "CGEventTapIsEnabled",
+        "CGRectMakeWithDictionaryRepresentation", "CGWindowListCopyWindowInfo", "GetApplicationEventTarget",
+        "GetEventParameter", "InstallEventHandler", "RegisterEventHotKey", "UnregisterEventHotKey", "access",
+        "chmod", "clock_gettime_nsec_np", "close", "dispatch_after_f", "dispatch_async_f",
+        "dispatch_get_global_queue", "dispatch_release", "dispatch_resume", "dispatch_set_context",
+        "dispatch_source_cancel", "dispatch_source_create", "dispatch_source_set_cancel_handler_f",
+        "dispatch_source_set_event_handler_f", "dispatch_time", "dlopen", "dlsym", "fsync", "mkdir",
+        "mkstemp", "open", "pthread_create", "pthread_set_qos_class_self_np", "pthread_setname_np", "read",
+        "rename", "unlink", "write", "_dispatch_main_q", "kCFRunLoopCommonModes", "_dispatch_source_type_vnode", "@indirect", "grid_*",
+        "host_*", "NSWorkspace", "NSRunningApplication", "NSEvent", "sharedWorkspace", "runningApplications",
+        "frontmostApplication", "runningApplicationWithProcessIdentifier:", "processIdentifier",
+        "bundleIdentifier", "localizedName", "activationPolicy", "isHidden", "isTerminated", "hide", "unhide",
+        "activateWithOptions:", "eventWithCGEvent:", "type", "timestamp", "allTouches", "allObjects",
+        "isResting", "phase", "normalizedPosition",
+    ] }
+}

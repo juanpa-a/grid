@@ -4,15 +4,36 @@ import AppKit
 /// so it happens in the background before anybody needs it.
 @MainActor
 final class AppIcons {
+    /// The ones to look for the next time somebody calls `read`.
+    var wanted: Set<String> = []
     private var icons: [String: NSImage] = [:]
+    /// Of the open apps, by process. Two copies of an app can have different ones.
+    private var running: [pid_t: NSImage] = [:]
     private var requested: Set<String> = []
     private let queue = DispatchQueue(label: "grid.icons", qos: .userInitiated)
 
     /// Nothing if it is no longer installed.
     func icon(of app: String) -> NSImage? { icons[app] }
 
-    func load(_ apps: some Sequence<String>, then done: @escaping @MainActor () -> Void) {
-        let missing = Set(apps).subtracting(requested)
+    func icon(of pid: pid_t) -> NSImage? {
+        // Some apps start without a Dock icon and get one later.
+        if running[pid] == nil { learn(pid) }
+        return running[pid]
+    }
+
+    func learn(_ pid: pid_t) {
+        guard let app = NSRunningApplication(processIdentifier: pid) else { return }
+        queue.async { [weak self] in
+            guard let icon = app.icon?.drawn() else { return }
+            onMain { self?.running[pid] = icon }
+        }
+    }
+
+    func forget(_ pid: pid_t) { running[pid] = nil }
+
+    func read(then done: @escaping @MainActor () -> Void) {
+        let missing = wanted.subtracting(requested)
+        wanted = []
         guard !missing.isEmpty else { return }
         requested.formUnion(missing)
         queue.async { [weak self] in

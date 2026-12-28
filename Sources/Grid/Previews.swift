@@ -73,7 +73,10 @@ final class Previews {
 
     func image(of subject: Subject) -> CGImage? { shots[subject]?.image }
 
-    func date(of subject: Subject) -> Date? { shots[subject]?.date }
+    /// When it was taken, in seconds of the clock that stops while the Mac sleeps.
+    func time(of subject: Subject) -> Double? {
+        shots[subject].map { Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9 + $0.date.timeIntervalSinceNow }
+    }
 
     /// A workspace keeps its picture when its name changes.
     func rename(_ workspace: String, to name: String) {
@@ -81,14 +84,10 @@ final class Previews {
         shots[.scene(name)] = shots.removeValue(forKey: .scene(workspace))
     }
 
-    /// Drops the pictures of workspaces that are gone.
-    func keep(_ workspaces: Set<String>) {
-        shots = shots.filter { shot in
-            switch shot.key {
-            case .workspace(let name), .scene(let name): workspaces.contains(name)
-            case .window, .desktop: true
-            }
-        }
+    /// Drops the pictures of a workspace that is gone.
+    func forget(_ workspace: String) {
+        shots[.workspace(workspace)] = nil
+        shots[.scene(workspace)] = nil
     }
 
     /// Another display, or another size: the pictures of the whole screen no longer fit.

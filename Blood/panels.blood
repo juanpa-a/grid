@@ -1,0 +1,336 @@
+/// The two panels: the windows of the workspace you are in, and every workspace at once.
+namespace grid
+
+/// Puts the tiles in the middle of the screen, as big as they fit.
+priv fn lay_out(tiles: [Size], options: LayoutOptions) -> (GridLayout, Rect) needs { Host } {
+    let area = main_screen().area
+    let l = GridLayout.new(tiles, Size { width: area.width * 0.86, height: area.height * 0.86 }, options)
+    let size = l.size
+    (move l, Rect {
+        x: (area.mid_x() - size.width / 2.0).round(), y: (area.mid_y() - size.height / 2.0).round(),
+        width: size.width, height: size.height,
+    })
+}
+
+priv fn show_panel(l: GridLayout, frame: Rect, selected: u64, label: str) needs { Host } {
+    let tray = l.tray ?? Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+    Host.panel_show(Panel { frame, tray, footer: l.footer, selected }, std.bytes.of_str(label))
+}
+
+// Command-Tab: the windows of the workspace you are in.
+
+/// A quick tap switches without drawing the panel at all.
+priv const REVEAL_DELAY: f64 = 0.06
+
+pub struct Session { windows: Vec<Window>, index: u64, layout: Option<GridLayout> = Option.None }
+
+pub fn switcher_action(mut g: Grid, action: SwitcherAction) needs { Mac, Host } {
+    if action is .Begin { backward } { return begin_session(mut g, backward) }
+    if g.switcher is .None { return }
+    match action {
+        .Step { delta, wraps } => {
+            let next = match g.switcher { .Some(s) => step_selection(s.index, delta, s.windows.len(), wraps), .None => 0 }
+            select_window(mut g, next)
+            reveal(mut g)
+        }
+        .Row { delta } => {
+            reveal(mut g)
+            let next = match g.switcher {
+                .Some(s) => match s.layout { .Some(l) => l.move_row(s.index, delta), .None => s.index }
+                .None => 0
+            }
+            select_window(mut g, next)
+        }
+        .Commit => commit_session(mut g)
+        .Cancel => end_session(mut g)
+        .Begin { .. } => ()
+    }
+}
+
+priv fn begin_session(mut g: Grid, backward: bool) needs { Mac, Host } {
+    end_session(mut g)
+    let windows = visible(mut g)
+    // An app from another workspace can still be on its way out right after a switch.
+    windows.retain { w => g.model.visibility(w.bundle) != Visibility.Hidden }
+    let front = frontmost_pid()
+    let has_front = !(bring_first(mut windows) { w => front == Option.Some(w.pid) } is .None)
+    let index = initial_selection(windows.len(), has_front, backward)
+    g.switcher = .Some(Session { windows: move windows, index })
+    after(mut g, .Reveal, REVEAL_DELAY)
+    after(mut g, .WatchKeys, 0.15)
+}
+
+pub fn reveal(mut g: Grid) needs { Mac, Host } {
+    let .Some(s) = g.switcher else { return }
+    if !(s.layout is .None) || s.windows.is_empty() { return }
+    let sizes: Vec<Size> = s.windows.map { w => Size { width: w.frame.width, height: w.frame.height } }
+    let laid = lay_out(sizes, LayoutOptions {})
+    Host.panel_begin(PANEL_WINDOWS)
+    for i in 0..s.windows.len() {
+        let w = s.windows[i]
+        Host.panel_tile(Tile { frame: laid.0.tiles[i], window: w.id, pid: w.pid }, std.bytes.of_str(w.title), [])
+    }
+    show_panel(laid.0, laid.1, s.index, "")
+
+    // The chosen one gets its new picture first.
+    let requests: Vec<ShotRequest> = [ShotRequest { kind: SHOT_WINDOW, window: s.windows[s.index].id, size: sizes[s.index] }]
+    for i in 0..s.windows.len() {
+        if i != s.index { requests.push(ShotRequest { kind: SHOT_WINDOW, window: s.windows[i].id, size: sizes[i] }) }
+    }
+    Host.refresh(requests, 1.0)
+    let index = s.index
+    let windows = s.windows.clone()
+    g.switcher = .Some(Session { windows: move windows, index, layout: .Some(laid.0.clone()) })
+    cancel(mut g, .Reveal)
+}
+
+pub fn select_window(mut g: Grid, index: u64) needs { Host } {
+    let is_new = false
+    let is_shown = false
+    if g.switcher is .Some(s) {
+        is_new = index < s.windows.len() && index != s.index
+        is_shown = !(s.layout is .None)
+    }
+    if !is_new { return }
+    g.switcher = match move g.switcher {
+        .Some(s) => {
+            s.index = index
+            .Some(move s)
+        }
+        .None => .None
+    }
+    if is_shown { Host.panel_select(PANEL_WINDOWS, index) }
+}
+
+pub fn commit_session(mut g: Grid) needs { Mac, Host } {
+    let target: Option<(u32, i32)> = .None
+    if g.switcher is .Some(s) {
+        if s.index < s.windows.len() { target = .Some((s.windows[s.index].id, s.windows[s.index].pid)) }
+    }
+    end_session(mut g)
+    if target is .Some(t) { let _ = focus_window(g, t.0, t.1) }
+}
+
+pub fn end_session(mut g: Grid) needs { Host } {
+    if g.switcher is .None { return }
+    g.switcher = .None
+    cancel(mut g, .Reveal)
+    cancel(mut g, .WatchKeys)
+    Host.panel_hide(PANEL_WINDOWS)
+}
+
+/// Password fields can hide the key release from us, so the real key state is checked too.
+pub fn watch_keys(mut g: Grid) needs { Mac, Host } {
+    if g.switcher is .None { return }
+    let wanted = g.store.config.shortcuts.windows.modifiers
+    if (held_modifiers() & wanted) == wanted { return after(mut g, .WatchKeys, 0.15) }
+    commit_session(mut g)
+    reset_keys(g)
+}
+
+// Every workspace at once, to go to one or to rearrange them. It stays open until you choose.
+
+@derive(Copy)
+priv struct InUse { pid: i32, window: Option<u32> }
+
+pub struct Overview {
+    is_open: bool = false
+    is_typing: bool = false
+    index: u64 = 0
+    /// Who gets the focus back after a name is typed.
+    in_use: Option<InUse> = Option.None
+    layout: GridLayout
+}
+
+/// Reads the icons it will need.
+pub fn want_icons(mut g: Grid) needs { Mac, Host } {
+    check_apps(mut g)
+    for w in g.model.workspaces { for a in w.apps { Host.want_icon(std.bytes.of_str(a.id)) } }
+    for r in g.apps.running { Host.want_icon(std.bytes.of_str(r.id)) }
+    Host.read_icons()
+}
+
+pub fn toggle_overview(mut g: Grid) needs { Mac, Host } {
+    // The welcome message would keep the clicks for itself.
+    if main_screen().is_modal { return }
+    if g.overview.is_open { close_overview(mut g) } else { open_overview(mut g) }
+}
+
+priv fn open_overview(mut g: Grid) needs { Mac, Host } {
+    g.overview.index = g.model.active_index
+    g.overview.is_open = true
+    show_overview(mut g)
+    take_panel_keys(mut g)
+    Host.watch_clicks(true)
+    take_picture(g, 1.0)
+}
+
+pub fn close_overview(mut g: Grid) needs { Mac, Host } {
+    if !g.overview.is_open { return }
+    g.overview.is_open = false
+    remove_hotkeys(mut g, true)
+    Host.watch_clicks(false)
+    Host.panel_hide(PANEL_WORKSPACES)
+    typing(mut g, false)
+}
+
+/// The click already chose who gets the focus.
+pub fn clicked_outside(mut g: Grid) needs { Mac, Host } {
+    g.overview.in_use = .None
+    close_overview(mut g)
+}
+
+/// The other workspaces are not on screen, so only the active one can have a new picture.
+pub fn take_picture(g: Grid, max_age: f64) needs { Host } {
+    if g.overview.is_open { Host.refresh([ShotRequest { kind: SHOT_WORKSPACE, window: 0, size: main_screen().size }], max_age) }
+}
+
+priv fn by_name(apps: [AppEntry]) -> Vec<AppEntry> {
+    let sorted: Vec<AppEntry> = []
+    for a in apps { sorted.push(a.clone()) }
+    sorted.sort_by { (a: AppEntry, b: AppEntry) -> Ordering => a.name.cmp(b.name) }
+    sorted
+}
+
+pub fn show_overview(mut g: Grid) needs { Mac, Host } {
+    check_apps(mut g)
+    let size = main_screen().size
+    let reachable = g.model.reachable(g.store.config.columns, g.apps.open)
+    // An app that was uninstalled keeps its workspace in the file, in case it comes back.
+    let shown: Vec<Vec<AppEntry>> = []
+    let most: u64 = 0
+    for w in g.model.workspaces {
+        let apps = by_name(w.apps)
+        apps.retain { a => Host.has_icon(std.bytes.of_str(a.id)) }
+        most = std.num.max(most, apps.len())
+        shown.push(move apps)
+    }
+    let count = g.model.workspaces.len()
+    let laid = lay_out(std.Vec.filled<Size>(count, size), LayoutOptions {
+        columns: std.num.max(g.store.config.columns, 0).to_u64(), badges: most, has_tray: true,
+    })
+    Host.panel_begin(PANEL_WORKSPACES)
+    for i in 0..count {
+        let w = g.model.workspaces[i]
+        Host.panel_tile(Tile {
+            frame: laid.0.tiles[i], number: if i < 9 { (i + 1).to_u32() } else { 0 },
+            has_preview: w.is_open(g.apps.open), is_dimmed: !reachable[i],
+        }, std.bytes.of_str(w.name), std.bytes.of_str(w.icon))
+        for a in shown[i] {
+            Host.panel_badge(std.bytes.of_str(a.id), std.bytes.of_str(a.name), g.apps.open.contains_str(a.id), false)
+        }
+    }
+    let homeless: Vec<AppEntry> = []
+    for r in g.apps.running {
+        if !(g.model.owner(r.id) is .None) { continue }
+        let name = match g.apps.known.get_view(r.pid) { .Some(k) => k.name.clone(), .None => "" }
+        homeless.push(AppEntry { id: r.id.clone(), name })
+    }
+    for a in by_name(homeless) { Host.panel_badge(std.bytes.of_str(a.id), std.bytes.of_str(a.name), true, true) }
+    let label = match g.store.problem { .Some(p) => "Error in config.json: $p", .None => "In all workspaces" }
+    show_panel(laid.0, laid.1, g.overview.index, label)
+    g.overview.layout = laid.0.clone()
+}
+
+pub fn point_at(mut g: Grid, index: u64) needs { Host } {
+    if index == g.overview.index { return }
+    g.overview.index = index
+    Host.panel_select(PANEL_WORKSPACES, index)
+}
+
+pub fn point_toward(mut g: Grid, direction: Direction) needs { Host } {
+    let i = g.overview.index
+    let count = g.model.workspaces.len()
+    point_at(mut g, match direction {
+        .Left => step_selection(i, -1, count, true)
+        .Right => step_selection(i, 1, count, true)
+        .Up => g.overview.layout.move_row(i, -1)
+        .Down => g.overview.layout.move_row(i, 1)
+    })
+}
+
+pub fn choose_workspace(mut g: Grid, index: u64) needs { Mac, Host } {
+    if index >= g.model.workspaces.len() { return }
+    close_overview(mut g)
+    go(mut g, index, true)
+}
+
+/// Its keys are shortcuts that only exist while it is open, so the app in use never loses the focus.
+pub fn take_panel_keys(mut g: Grid) needs { Mac } {
+    remove_hotkeys(mut g, true)
+    for k in ["left", "h", "shift+tab"] { panel_key(mut g, k, .Point { direction: .Left }) }
+    for k in ["right", "l", "tab"] { panel_key(mut g, k, .Point { direction: .Right }) }
+    for k in ["up", "k"] { panel_key(mut g, k, .Point { direction: .Up }) }
+    for k in ["down", "j"] { panel_key(mut g, k, .Point { direction: .Down }) }
+    for k in ["return", "space"] { panel_key(mut g, k, .Enter) }
+    panel_key(mut g, "escape", .Close)
+    for n in 1u64..=9 { panel_key(mut g, "$n", .Number { index: n - 1 }) }
+}
+
+priv fn panel_key(mut g: Grid, name: str, command: Command) needs { Mac } {
+    if Shortcut.parse(name) is .Some(s) { add_hotkey(mut g, s, command, true) }
+}
+
+/// A name needs the real keyboard, so meanwhile this app takes the focus.
+pub fn typing(mut g: Grid, is_typing: bool) needs { Mac, Host } {
+    if is_typing == g.overview.is_typing { return }
+    g.overview.is_typing = is_typing
+    if is_typing {
+        remove_hotkeys(mut g, true)
+        if frontmost_pid() is .Some(pid) {
+            let windows = visible(mut g)
+            let i = windows.find_index { w => w.pid == pid }
+            g.overview.in_use = .Some(InUse { pid, window: match i { .Some(n) => .Some(windows[n].id), .None => .None } })
+        }
+        return Host.take_keyboard(true)
+    }
+    Host.take_keyboard(false)
+    if g.overview.is_open { take_panel_keys(mut g) }
+    if g.overview.in_use is .Some(u) {
+        match u.window {
+            .Some(id) => { let _ = focus_window(g, id, u.pid) }
+            .None => focus_app(g, u.pid)
+        }
+    }
+    g.overview.in_use = .None
+}
+
+// Editing
+
+/// Puts to use an edited copy of the config and shows it in the panel.
+pub fn edit(mut g: Grid, move changed: Config) needs { Mac, Host } {
+    if g.store.save(move changed) { configure(mut g) }
+    if !g.overview.is_open { return }
+    show_overview(mut g)
+    after(mut g, .TakePicture, 0.4)
+}
+
+pub fn add_workspace(mut g: Grid) needs { Mac, Host } {
+    if g.store.is_broken { return }
+    let index = g.store.config.workspaces.len()
+    g.overview.index = index
+    let c = g.store.config.clone()
+    c.add_workspace()
+    edit(mut g, move c)
+    Host.rename_tile(index)
+}
+
+pub fn rename_workspace(mut g: Grid, index: u64, name: str) needs { Mac, Host } {
+    if index >= g.store.config.workspaces.len() { return }
+    let c = g.store.config.clone()
+    let old = c.workspaces[index].name.clone()
+    c.rename_workspace(index, name)
+    let new = c.workspaces[index].name.clone()
+    // It keeps its picture and what was on screen.
+    Host.rename_shots(std.bytes.of_str(old), std.bytes.of_str(new))
+    for s in mut g.switching.last_seen { if s.workspace == old { s.workspace = new.clone() } }
+    edit(mut g, move c)
+}
+
+pub fn remove_workspace(mut g: Grid, index: u64) needs { Mac, Host } {
+    let count = g.store.config.workspaces.len()
+    g.overview.index = std.num.min(g.overview.index, std.num.max(count, 2) - 2)
+    let c = g.store.config.clone()
+    c.remove_workspace(index)
+    edit(mut g, move c)
+}

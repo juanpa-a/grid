@@ -1,0 +1,87 @@
+namespace grid
+
+/// Everything the main thread knows. It lives in one box that each event takes and puts back.
+pub struct Grid {
+    /// This box and the one the other threads use.
+    me: u64
+    side: u64
+    names: Names
+    timers: Vec<Timer> = []
+
+    store: Store
+    model: WorkspaceModel
+    apps: Apps
+    switching: Switching
+    slide: Slide
+    switcher: Option<Session> = Option.None
+    overview: Overview
+    keys: Keys
+
+    /// Accessibility was granted, so the keys arrive.
+    is_listening: bool = false
+    /// The screen is locked or another user has it.
+    is_away: bool = false
+}
+
+/// The text of macOS that is needed all the time, ready made.
+@derive(Copy)
+pub struct Names { layer: Ref, alpha: Ref, number: Ref, owner: Ref, bounds: Ref, title: Ref, common: Ref }
+
+pub fn Names.new() -> Option<Names> needs { Mac } {
+    let .Some(layer) = cf("kCGWindowLayer") else { return .None }
+    let .Some(alpha) = cf("kCGWindowAlpha") else { return .None }
+    let .Some(number) = cf("kCGWindowNumber") else { return .None }
+    let .Some(owner) = cf("kCGWindowOwnerPID") else { return .None }
+    let .Some(bounds) = cf("kCGWindowBounds") else { return .None }
+    let .Some(title) = cf("kCGWindowName") else { return .None }
+    let common = Mac.common_modes()
+    .Some(Names { layer, alpha, number, owner, bounds, title, common })
+}
+
+/// What can be waiting. Asking for one again replaces the one before.
+@derive(Copy, Eq, Show)
+pub enum Slot { Settle, Leave, Slide, SceneLimit, WarmUp, Listen, Reveal, WatchKeys, ReadFile, TakePicture }
+
+@derive(Copy)
+pub struct Timer { slot: Slot, at: f64 }
+
+pub fn after(mut g: Grid, slot: Slot, seconds: f64) needs { Mac } {
+    cancel(mut g, slot)
+    g.timers.push(Timer { slot, at: now() + seconds })
+    Mac.later(Mac.when(0, (seconds * 1_000_000_000.0).to_i64()), Mac.main_queue(), g.me, Mac.on_wake())
+}
+
+pub fn cancel(mut g: Grid, slot: Slot) { g.timers.retain { t => t.slot != slot } }
+
+/// Takes out one whose time has come.
+pub fn next_due(mut g: Grid) -> Option<Slot> needs { Mac } {
+    let limit = now() + 0.0005
+    let .Some(i) = g.timers.find_index { t => t.at <= limit } else { return .None }
+    let .Some(t) = g.timers.try_remove(i) else { return .None }
+    .Some(t.slot)
+}
+
+/// What the main thread shares with the keyboard's and with the slow calls to other apps.
+pub struct Side {
+    main: u64
+    sky: SkyLight
+    /// How many times a window was asked to come forward, which tells the last request from the rest.
+    turn: i64 = 0
+    raises: Vec<Raise> = []
+    machine: HotkeyMachine
+    /// The run loop modes the keyboard thread listens in.
+    modes: Ref
+    tap: Option<Ref> = Option.None
+    /// Waiting for the main thread.
+    keys: Vec<KeyEvent> = []
+    ghosts: Vec<GhostHunt> = []
+}
+
+/// Whoever takes it puts it back within microseconds, so the one that finds it gone tries again.
+pub fn take_side(raw: u64) -> Side {
+    let found: Option<Side> = .None
+    while found is .None { found = std.hot.try_box_take<Side>(raw) }
+    match move found { .Some(s) => s, .None => std.hot.box_take<Side>(raw) }
+}
+
+pub fn put_side(raw: u64, move s: Side) { std.hot.box_put<Side>(raw, move s) }

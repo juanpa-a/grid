@@ -1,0 +1,61 @@
+namespace grid
+
+@derive(Copy, Eq, Show)
+pub enum Direction { Left, Right, Up, Down }
+
+pub const DIRECTIONS: [Direction; 4] = [Direction.Left, Direction.Right, Direction.Up, Direction.Down]
+
+pub fn Direction.opposite(d: Direction) -> Direction {
+    match d { .Left => .Right, .Right => .Left, .Up => .Down, .Down => .Up }
+}
+
+/// How far to swipe, as a fraction of the trackpad.
+priv const SWIPE_DISTANCE: f64 = 0.15
+priv const SWIPE_PAUSE: f64 = 0.3
+
+/// Recognizes a swipe from the average position of the fingers on the trackpad.
+@derive(Copy)
+pub struct SwipeTracker {
+    fingers: u64
+    /// Off when macOS already uses those fingers to go up and down.
+    takes_vertical: bool = true
+    start: Option<Point> = Option.None
+    last: f64 = 0.0
+    /// One swipe, one switch: nothing else happens until every finger is lifted.
+    is_done: bool = false
+}
+
+pub fn SwipeTracker.update(mut t: SwipeTracker, touches: [Point], time: f64) -> Option<Direction> {
+    let count = touches.len()
+    if count == 0 || time - t.last > SWIPE_PAUSE {
+        t.start = .None
+        t.is_done = false
+    }
+    t.last = time
+    // Another finger means another gesture, such as the system's own with four.
+    if count > t.fingers { t.is_done = true }
+    if count != t.fingers || t.fingers == 0 || t.is_done {
+        t.start = .None
+        return .None
+    }
+    let center = Point { x: 0.0, y: 0.0 }
+    for touch in touches {
+        center.x += touch.x / count.to_f64()
+        center.y += touch.y / count.to_f64()
+    }
+    let .Some(start) = t.start else {
+        t.start = .Some(center)
+        return .None
+    }
+    let x = center.x - start.x
+    let y = center.y - start.y
+    if x.abs() >= SWIPE_DISTANCE && x.abs() > y.abs() * 1.5 {
+        t.is_done = true
+        return .Some(if x < 0.0 { Direction.Left } else { Direction.Right })
+    }
+    if t.takes_vertical && y.abs() >= SWIPE_DISTANCE && y.abs() > x.abs() * 1.5 {
+        t.is_done = true
+        return .Some(if y < 0.0 { Direction.Down } else { Direction.Up })
+    }
+    .None
+}

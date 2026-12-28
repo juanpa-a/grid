@@ -1,0 +1,152 @@
+namespace grid
+
+/// What the menu would say about this file.
+priv fn problem(json: str) -> str {
+    try {
+        let _ = Config.from_json(std.bytes.of_str(json))?
+        "fine"
+    } catch { Problem { text } => text }
+}
+
+priv fn shortcut_problem(shortcuts: str) -> str {
+    problem("{\"workspaces\": [{\"name\": \"A\", \"icon\": \"x\", \"apps\": {}}], \"shortcuts\": {$shortcuts}}")
+}
+
+priv fn named(names: [str]) -> Config {
+    let c = Config.new([])
+    for n in names { c.workspaces.push(Workspace { name: n.clone() }) }
+    c
+}
+
+priv fn names(c: Config) -> str {
+    let out = ""
+    for w in c.workspaces {
+        if out.len() > 0 { out.push(", ") }
+        out.push(w.name)
+    }
+    out
+}
+
+test "survives a round trip" {
+    let c = named(["Web", "Say \"hi\" \\ ñ 🎮\n\u{1}"])
+    c.workspaces[0].icon = "globe"
+    c.workspaces[0].put("safari", "Safari")
+    c.columns = 2
+    c.swipe_fingers = 4
+    c.shortcuts.left = Shortcut.parse("opt+a") ?? c.shortcuts.left.clone()
+    assert Config.from_json(std.bytes.of_str(c.to_json()))? == c
+    assert c.shortcuts.of(.Left).text == "opt+a" && c.shortcuts.of(.Right).text == "ctrl+l"
+    assert c.shortcuts.of(.Up).text == "ctrl+k" && c.shortcuts.of(.Down).text == "ctrl+j"
+}
+
+test "is written the way it always was" {
+    let c = named(["Web"])
+    c.workspaces[0].put("com.apple.Safari", "Safari")
+    c.shortcuts.overview = []
+    assert c.to_json() == r#"{
+  "columns" : 3,
+  "shortcuts" : {
+    "down" : "ctrl+j",
+    "left" : "ctrl+h",
+    "overview" : [
+
+    ],
+    "right" : "ctrl+l",
+    "up" : "ctrl+k",
+    "windows" : "cmd+tab"
+  },
+  "swipeFingers" : 0,
+  "workspaces" : [
+    {
+      "apps" : {
+        "com.apple.Safari" : "Safari"
+      },
+      "icon" : "square.grid.2x2",
+      "name" : "Web"
+    }
+  ]
+}"#
+}
+
+test "missing parts use defaults" {
+    let c = Config.from_json(std.bytes.of_str(r#"{"workspaces": [{"name": "A", "icon": "bolt", "apps": {}}]}"#))?
+    assert c.shortcuts == Shortcuts.defaults()
+    assert c.swipe_fingers == 0
+    assert c.columns == 3
+}
+
+test "assigning moves the app" {
+    let c = named(["Web", "Music"])
+    c.workspaces[0].put("safari", "Safari")
+    c.assign("safari", "Safari", .Some(1))
+    assert c.workspaces[0].apps.is_empty() && c.workspaces[1].has("safari")
+    c.assign("safari", "Safari", .None)
+    assert c.workspaces[0].apps.is_empty() && c.workspaces[1].apps.is_empty()
+}
+
+test "edits workspaces" {
+    let c = named(["Mail", "Web", "Music"])
+    c.add_workspace()
+    c.add_workspace()
+    assert names(c) == "Mail, Web, Music, New Workspace, New Workspace 2"
+    c.rename_workspace(3, "Web")
+    c.rename_workspace(1, "Web")
+    assert names(c) == "Mail, Web, Music, Web 2, New Workspace 2"
+    c.move_workspace(0, 2)
+    assert names(c) == "Web, Music, Mail, Web 2, New Workspace 2"
+    c.move_workspace(4, 0)
+    assert names(c) == "New Workspace 2, Web, Music, Mail, Web 2"
+    for _ in 0..9 { c.remove_workspace(0) }
+    assert names(c) == "Web 2"
+}
+
+test "explains mistakes" {
+    assert problem("{") == "the JSON is not valid"
+    assert problem("{}") == "missing \"workspaces\""
+    assert problem(r#"{"workspaces": []}"#) == "workspaces: at least one workspace is required"
+    assert problem(r#"{"workspaces": [{"name": "A", "icon": "x"}]}"#) == "workspaces → 1: missing \"apps\""
+    assert problem(r#"{"workspaces": [{"name": "A", "icon": "x", "apps": {}}, {"name": "A", "icon": "y", "apps": {}}]}"#)
+        == "workspaces: two workspaces have the same name"
+    assert problem(r#"{"workspaces": [{"name": "A", "icon": "x", "apps": {}}], "columns": "three"}"#)
+        == "columns: wrong type of value"
+    assert shortcut_problem(r#""right": "ctrl+?""#) == "shortcuts → right: unknown shortcut \"ctrl+?\""
+    assert shortcut_problem(r#""overview": "f1""#) == "shortcuts → overview: wrong type of value"
+}
+
+test "rejects shortcuts that cannot work" {
+    assert shortcut_problem(r#""windows": "opt+tab", "left": "f5", "overview": []"#) == "fine"
+    assert shortcut_problem(r#""windows": "shift+tab""#) == "shortcuts → windows: needs cmd, opt or ctrl"
+    assert shortcut_problem(r#""windows": "cmd+shift+tab""#) == "shortcuts → windows: can't use shift, which goes backward"
+    assert shortcut_problem(r#""left": "h""#) == "shortcuts → left: \"h\" needs cmd, opt or ctrl"
+    assert shortcut_problem(r#""overview": ["ctrl+j"]"#) == "shortcuts → overview: \"ctrl+j\" is used twice"
+}
+
+test "every shortcut can be turned off" {
+    let off = r#""windows": "none", "left": "none", "right": "none", "up": "none", "down": "none", "overview": ["none"]"#
+    assert shortcut_problem(off) == "fine"
+    assert (Shortcut.parse("none") ?? known("a")).is_off()
+    assert !(Shortcut.parse("ctrl+l") ?? known("none")).is_off()
+}
+
+test "ignores edits out of range" {
+    let c = named(["A", "B"])
+    let before = c.clone()
+    c.rename_workspace(2, "C")
+    c.move_workspace(0, 2)
+    c.remove_workspace(5)
+    assert c == before
+}
+
+priv fn keys(text: str) -> (i64, u32) {
+    match Shortcut.parse(text) { .Some(s) => (s.key, s.modifiers), .None => (-9, 0) }
+}
+
+test "shortcuts" {
+    assert keys("ctrl+l") == (37, CONTROL)
+    assert keys("Cmd+Shift+Tab") == (48, COMMAND | SHIFT)
+    assert keys("f1") == (122, 0)
+    assert keys("opt+a") == (0, OPTION) && keys("option+a") == (0, OPTION) && keys("alt+a") == (0, OPTION)
+    assert keys("control + l") == (37, CONTROL)
+    assert Shortcut.parse("hyper+l") is .None
+    assert Shortcut.parse("") is .None
+}

@@ -1,40 +1,33 @@
 import AppKit
-import Core
 import ServiceManagement
 
 /// The menu bar icon. It shows which workspace you are in and holds what has no shortcut.
 @MainActor
 final class StatusMenu: NSObject, NSMenuDelegate {
-    var isListening: (() -> Bool)?
-
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    private let store: ConfigStore
-    private let workspaces: Workspaces
 
-    init(store: ConfigStore, workspaces: Workspaces) {
-        self.store = store
-        self.workspaces = workspaces
+    override init() {
         super.init()
         let menu = NSMenu()
         menu.delegate = self
         item.menu = menu
-        refresh()
     }
 
-    func refresh() {
-        let active = workspaces.model.active
+    /// The workspace on screen.
+    func show(_ name: String, icon: String) {
         let fallback = "rectangle.on.rectangle"
-        item.button?.image = NSImage(
-            systemSymbolName: active.icon, accessibilityDescription: active.name
-        ) ?? NSImage(systemSymbolName: fallback, accessibilityDescription: active.name)
+        item.button?.image = NSImage(systemSymbolName: icon, accessibilityDescription: name)
+            ?? NSImage(systemSymbolName: fallback, accessibilityDescription: name)
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        if let problem = store.problem {
+        let info = Core.info
+        let workspaces = Core.config.workspaces
+        if let problem = Core.problem {
             menu.addItem(withTitle: "Error in config.json: \(problem)", action: nil, keyEquivalent: "")
         }
-        if isListening?() == false {
+        if !info.is_listening {
             menu.addItem(ActionItem("Allow Accessibility Access…") { Self.openPrivacy("Accessibility") })
         }
         if !CGPreflightScreenCaptureAccess() {
@@ -42,22 +35,22 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         }
         if menu.numberOfItems > 0 { menu.addItem(.separator()) }
 
-        for (index, workspace) in workspaces.model.workspaces.enumerated() {
-            let isActive = index == workspaces.model.activeIndex
-            menu.addItem(ActionItem(workspace.name, icon: workspace.icon, isOn: isActive) { [workspaces] in
-                workspaces.go(to: index)
+        for (index, workspace) in workspaces.enumerated() {
+            let isActive = index == info.active
+            menu.addItem(ActionItem(workspace.name, icon: workspace.icon, isOn: isActive) {
+                Core.send(.go, index)
             })
         }
-        if !store.isBroken, let app = NSWorkspace.shared.frontmostApplication, app != .current,
+        if !info.is_broken, let app = NSWorkspace.shared.frontmostApplication, app != .current,
            let id = app.bundleIdentifier, let name = app.localizedName {
             menu.addItem(.separator())
             let move = NSMenuItem(title: "Move \(name) to", action: nil, keyEquivalent: "")
-            move.submenu = destinations(for: id, name)
+            move.submenu = destinations(for: id, name, workspaces)
             menu.addItem(move)
         }
 
         menu.addItem(.separator())
-        menu.addItem(ActionItem("Edit Workspaces and Shortcuts…") { NSWorkspace.shared.open(ConfigStore.file) })
+        menu.addItem(ActionItem("Edit Workspaces and Shortcuts…") { NSWorkspace.shared.open(Core.file) })
         let login = SMAppService.mainApp
         menu.addItem(ActionItem("Open at Login", isOn: login.status == .enabled) {
             if login.status == .enabled { try? login.unregister() } else { try? login.register() }
@@ -65,27 +58,19 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(ActionItem("Quit Grid") { NSApplication.shared.terminate(nil) })
     }
 
-    private func destinations(for app: String, _ name: String) -> NSMenu {
+    private func destinations(for app: String, _ name: String, _ workspaces: [Config.Workspace]) -> NSMenu {
         let menu = NSMenu()
-        let owner = workspaces.model.owner(of: app)
-        for (index, workspace) in workspaces.model.workspaces.enumerated() {
-            menu.addItem(ActionItem(workspace.name, icon: workspace.icon, isOn: index == owner) { [weak self] in
-                self?.assign(app, name, to: index)
+        let owner = Core.owner(of: app)
+        for (index, workspace) in workspaces.enumerated() {
+            menu.addItem(ActionItem(workspace.name, icon: workspace.icon, isOn: index == owner) {
+                Core.assign(app, name, to: index, following: true)
             })
         }
         menu.addItem(.separator())
-        menu.addItem(ActionItem("All Workspaces", isOn: owner == nil) { [weak self] in
-            self?.assign(app, name, to: nil)
+        menu.addItem(ActionItem("All Workspaces", isOn: owner == nil) {
+            Core.assign(app, name, to: nil, following: true)
         })
         return menu
-    }
-
-    private func assign(_ app: String, _ name: String, to index: Int?) {
-        var config = store.config
-        config.assign(app, name: name, to: index)
-        // Before saving, which applies the change too but without going along with the app.
-        workspaces.replace(config.workspaces, goingTo: index)
-        store.save(config)
     }
 
     private static func openPrivacy(_ pane: String) {

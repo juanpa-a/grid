@@ -1,5 +1,4 @@
 import AppKit
-import Core
 
 /// The workspaces, rearranged right where they are: drag an app to another one, drag a workspace to
 /// another place, double-click a name to change it.
@@ -351,7 +350,7 @@ private final class TrayView: NSView {
         add.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "New workspace")
         add.contentTintColor = .labelColor
         add.wantsLayer = true
-        add.layer?.cornerRadius = IconRows.side / 2
+        add.layer?.cornerRadius = metrics.icon / 2
         addSubview(add)
     }
 
@@ -360,7 +359,7 @@ private final class TrayView: NSView {
     override var isFlipped: Bool { true }
 
     func show(_ text: String, _ apps: [Badge]) {
-        let side = IconRows.side
+        let side = metrics.icon
         let y = ((bounds.height - side) / 2).rounded()
         addFrame = CGRect(x: bounds.width - y - side, y: y, width: side, height: side)
         add.frame = addFrame

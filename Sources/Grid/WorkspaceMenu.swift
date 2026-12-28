@@ -1,12 +1,11 @@
 import AppKit
-import Core
 
 /// What a right click on a workspace offers.
 @MainActor
 enum WorkspaceMenu {
     enum Choice { case rename, icon(String), remove }
 
-    static func make(for workspace: Workspace, canRemove: Bool, choose: @escaping (Choice) -> Void) -> NSMenu {
+    static func make(for workspace: Config.Workspace, canRemove: Bool, choose: @escaping (Choice) -> Void) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.addItem(ActionItem("Rename", icon: "pencil") { choose(.rename) })

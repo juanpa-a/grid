@@ -17,7 +17,8 @@ Each workspace is a set of apps. Going to a workspace shows its apps and hides t
 
 - macOS 26 or later.
 - Xcode 26 or later, to build it.
-- Apple silicon or Intel: it builds for the Mac you build it on. Intel has not been confirmed to work.
+- Apple silicon. Blood does not build for Intel Macs.
+- [Blood](https://github.com/anomalyco/blood), to build it: `curl -fsSL https://blood-lang.org/install.sh | sh`. It goes in `~/.blood`.
 
 ## Install
 
@@ -158,41 +159,50 @@ Keys are positions on a US QWERTY keyboard. On another layout, a letter may be s
 
 ## Code
 
-`Sources/Core` has the rules and does not use AppKit.
+Grid is written in two languages. [Blood](https://github.com/anomalyco/blood) decides everything and talks to macOS. Swift draws, because Liquid Glass and ScreenCaptureKit are made for it.
 
-| File | What it decides |
-|---|---|
-| `WorkspaceModel` | Which apps show, the shape of the grid and what is next to what |
-| `Config`, `Shortcut` | The JSON file and edits to it |
-| `HotkeyMachine` | What each key does during ⌘ Tab |
-| `SwipeTracker` | When a movement is a swipe |
-| `GridLayout` | Size and position of previews and icons |
-
-`Sources/Grid` is the app.
+`Blood` is the first half. Xcode builds it into a static library before compiling the app.
 
 | File | What it does |
 |---|---|
-| `AppDelegate` | Creates the parts and connects them |
-| `Workspaces` | Shows, hides and focuses apps |
-| `Slide`, `MapPanel` | The animation: pictures that move over the real switch, which happens underneath |
-| `Switcher`, `Overview` | The ⌘ Tab panel and the workspace panel |
-| `GlassPanel`, `GridView`, `TileView` | What both panels share |
-| `WorkspaceGrid`, `WorkspaceMenu` | Editing with the mouse |
+| `model` | Which apps show, the shape of the grid and what is next to what |
+| `config`, `shortcut`, `store` | The JSON file: reading it, editing it, saving it and noticing changes |
+| `hotkey`, `swipe`, `layout` | What each key does during ⌘ Tab, when a movement is a swipe, and where everything goes in a panel |
+| `switching` | Shows, hides and focuses apps |
+| `slide` | When the animation starts, turns and ends |
+| `panels` | The ⌘ Tab panel and the workspace panel: what they show and what each key and click does |
+| `keys` | Global shortcuts, ⌘ Tab and the trackpad |
+| `windows`, `focus` | Reading the windows and bringing one forward |
+| `app`, `state` | What each event does, and everything Grid knows |
+| `mac` | Every function of macOS that Blood calls |
+| `host`, `exports` | What Blood asks of Swift, and what Swift can ask of Blood |
+
+`Sources/Grid` is the second half.
+
+| File | What it does |
+|---|---|
+| `Core`, `Host` | The other side of `exports` and `host` |
+| `AppDelegate` | Opens and closes the app, and passes on what macOS says about apps and screens |
+| `GlassPanel`, `GridView`, `TileView` | The Liquid Glass panels |
+| `WorkspacesPanel`, `WorkspaceGrid`, `WorkspaceMenu` | Editing with the mouse |
+| `MapPanel` | The pictures that slide over the real switch, which happens underneath |
 | `Previews`, `AppIcons` | Window pictures and app icons |
-| `HotKeys`, `EventTap`, `SwipeTap` | Global shortcuts, ⌘ Tab and the trackpad |
-| `WindowList`, `WindowFocus` | Reading the windows and bringing one forward |
-| `ConfigStore`, `StatusMenu` | The config file and the menu bar |
+| `StatusMenu` | The menu bar |
 | `SelfCheck`, `KeyGuard` | The end-to-end check. Debug builds only |
 
-After a macOS update, look first at `WindowFocus` and `SwipeTap`.
+After a macOS update, look first at `focus.blood` and `keys.blood`. Blood is young and changes often, so `package.blood` says which version to use.
 
 ## Tests
 
-`swift test` runs the tests for `Sources/Core`.
+`cd Blood && blood test` runs the tests of the rules.
 
 The `Grid e2e` scheme in Xcode runs an end-to-end check on your Mac. It presses the real shortcuts, moves the mouse, shows and hides your apps and edits your real config file, then puts the file back. If it is cut short, there is a copy in `build/check/config-before.json`. Install Grid first, because the check opens the installed copy when it ends.
 
 It starts after three seconds without input. Do not touch the keyboard or mouse until it finishes. The report is saved in `build/check/report.txt`. It lists your open apps and workspaces, so read it before sharing it.
+
+## Benchmark
+
+`bench/run.sh <Grid.app> <folder>` measures a build made with `SWIFT_ACTIVE_COMPILATION_CONDITIONS=BENCH`: how long a switch, ⌘ Tab and the panel take, and what they cost. It presses the real shortcuts for about a minute, after five seconds without input. `bench/report.py <folder>...` puts several runs together.
 
 ## License
 
