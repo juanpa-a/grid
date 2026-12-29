@@ -7,7 +7,7 @@ public enum WindowAction: String, CaseIterable, Codable, CodingKeyRepresentable,
     case firstThird, centerThird, lastThird
     case firstTwoThirds, centerTwoThirds, lastTwoThirds
     case maximize, almostMaximize, maximizeHeight, maximizeWidth
-    case center, restore
+    case reasonableSize, center, restore
 
     /// Where a window that is now at `window` goes in `area`, the part of the screen without the menu bar and
     /// the Dock. Both have their origin at the top left. Nothing for `restore`, which depends on what was done before.
@@ -42,6 +42,10 @@ public enum WindowAction: String, CaseIterable, Codable, CodingKeyRepresentable,
             return Self.keep(CGRect(x: window.minX, y: area.minY, width: window.width, height: area.height), in: area)
         case .maximizeWidth:
             return Self.keep(CGRect(x: area.minX, y: window.minY, width: area.width, height: window.height), in: area)
+        case .reasonableSize:
+            // The size Raycast gives it.
+            let size = CGSize(width: min(area.width * 0.6, 1025).rounded(), height: min(area.height * 0.6, 900).rounded())
+            return WindowAction.center.frame(for: CGRect(origin: .zero, size: size), in: area)
         case .center:
             let x = (area.midX - window.width / 2).rounded(), y = (area.midY - window.height / 2).rounded()
             return Self.keep(CGRect(origin: CGPoint(x: x, y: y), size: window.size), in: area)

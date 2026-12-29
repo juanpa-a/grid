@@ -165,6 +165,7 @@ These have no shortcuts at first. Add the ones you want to `shortcuts.resize`:
 | `firstTwoThirds`, `centerTwoThirds`, `lastTwoThirds` | Two thirds |
 | `maximize`, `almostMaximize` | All of the screen, or 90% of it |
 | `maximizeHeight`, `maximizeWidth` | As tall or as wide as the screen |
+| `reasonableSize` | The middle, at 60% of the screen, up to 1025 × 900 |
 | `center` | The middle, with the same size |
 | `restore` | Back to where it was before these shortcuts |
 

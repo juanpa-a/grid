@@ -523,6 +523,14 @@ final class WindowActionTests: XCTestCase {
         XCTAssertEqual(frame(.maximizeWidth), CGRect(x: 0, y: 100, width: 1511, height: 400))
     }
 
+    func testReasonableSizeHasALimit() {
+        XCTAssertEqual(frame(.reasonableSize), CGRect(x: 302, y: 223, width: 907, height: 569))
+        let large = CGRect(x: 0, y: 0, width: 3840, height: 2160)
+        XCTAssertEqual(
+            WindowAction.reasonableSize.frame(for: window, in: large), CGRect(x: 1408, y: 630, width: 1025, height: 900)
+        )
+    }
+
     func testAWindowTooBigForItsPlaceStaysInView() {
         let wide = CGRect(x: 1007, y: 33, width: 800, height: 949)
         XCTAssertEqual(WindowAction.keep(wide, in: area).maxX, area.maxX)
