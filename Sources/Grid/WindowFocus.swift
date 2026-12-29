@@ -40,6 +40,58 @@ enum AX {
         }
     }
 
+    /// The window that has the keyboard.
+    static func focusedWindow(of pid: pid_t) -> Window? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var id: CGWindowID = 0
+        guard let value = copy(app, "AXFocusedWindow"), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        let element = value as! AXUIElement
+        guard let getWindowID = SkyLight.getWindowID, getWindowID(element, &id) == 0 else { return nil }
+        AXUIElementSetMessagingTimeout(element, 0.25)
+        return Window(id: id, element: element)
+    }
+
+    /// Positions have their origin at the top left of the main screen.
+    struct Window {
+        let id: CGWindowID
+        let element: AXUIElement
+
+        var isFullScreen: Bool { copy(element, "AXFullScreen") as? Bool ?? false }
+
+        var frame: CGRect? {
+            var origin = CGPoint.zero, size = CGSize.zero
+            guard read("AXPosition", .cgPoint, &origin), read("AXSize", .cgSize, &size) else { return nil }
+            return CGRect(origin: origin, size: size)
+        }
+
+        func move(to frame: CGRect) {
+            // macOS trims a size that doesn't fit where the window is, so it is set again once it has moved.
+            resize(to: frame.size)
+            move(to: frame.origin)
+            resize(to: frame.size)
+        }
+
+        func move(to origin: CGPoint) {
+            var origin = origin
+            write("AXPosition", AXValueCreate(.cgPoint, &origin))
+        }
+
+        private func resize(to size: CGSize) {
+            var size = size
+            write("AXSize", AXValueCreate(.cgSize, &size))
+        }
+
+        private func read<T: BitwiseCopyable>(_ attribute: String, _ type: AXValueType, _ result: inout T) -> Bool {
+            guard let value = copy(element, attribute), CFGetTypeID(value) == AXValueGetTypeID() else { return false }
+            return AXValueGetValue(value as! AXValue, type, &result)
+        }
+
+        private func write(_ attribute: String, _ value: AXValue?) {
+            if let value { AXUIElementSetAttributeValue(element, attribute as CFString, value) }
+        }
+    }
+
     private static func copy(_ element: AXUIElement, _ attribute: String) -> AnyObject? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }

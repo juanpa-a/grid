@@ -486,3 +486,76 @@ final class ArrivalTests: XCTestCase {
         XCTAssertEqual(Arrival.order([]) { $0 == 1 }, [Int]())
     }
 }
+
+final class WindowActionTests: XCTestCase {
+    let area = CGRect(x: 0, y: 33, width: 1511, height: 949)
+    let window = CGRect(x: 100, y: 100, width: 600, height: 400)
+
+    func frame(_ action: WindowAction) -> CGRect { action.frame(for: window, in: area)! }
+
+    func testPartsFillTheScreenWithoutGaps() {
+        let rows: [[WindowAction]] = [
+            [.leftHalf, .rightHalf], [.firstThird, .centerThird, .lastThird], [.firstTwoThirds, .lastThird],
+            [.firstThird, .lastTwoThirds],
+        ]
+        for row in rows {
+            XCTAssertEqual(frame(row[0]).minX, area.minX)
+            XCTAssertEqual(frame(row.last!).maxX, area.maxX)
+            for (left, right) in zip(row, row.dropFirst()) { XCTAssertEqual(frame(left).maxX, frame(right).minX) }
+            for action in row { XCTAssertEqual(frame(action).height, area.height) }
+        }
+        XCTAssertEqual(frame(.topHalf).maxY, frame(.bottomHalf).minY)
+        XCTAssertEqual(frame(.topLeft).union(frame(.bottomRight)), area)
+        XCTAssertEqual(frame(.topRight).union(frame(.bottomLeft)), area)
+        XCTAssertEqual(frame(.maximize), area)
+    }
+
+    func testEveryActionStaysOnScreen() {
+        for action in WindowAction.allCases where action != .restore {
+            XCTAssertTrue(area.contains(frame(action)), action.rawValue)
+        }
+        XCTAssertNil(WindowAction.restore.frame(for: window, in: area))
+    }
+
+    func testKeepsWhatItDoesNotChange() {
+        XCTAssertEqual(frame(.center).size, window.size)
+        XCTAssertEqual(frame(.maximizeHeight), CGRect(x: 100, y: 33, width: 600, height: 949))
+        XCTAssertEqual(frame(.maximizeWidth), CGRect(x: 0, y: 100, width: 1511, height: 400))
+    }
+
+    func testAWindowTooBigForItsPlaceStaysInView() {
+        let wide = CGRect(x: 1007, y: 33, width: 800, height: 949)
+        XCTAssertEqual(WindowAction.keep(wide, in: area).maxX, area.maxX)
+        let huge = CGRect(x: 500, y: 500, width: 3000, height: 3000)
+        XCTAssertEqual(WindowAction.keep(huge, in: area).origin, area.origin)
+    }
+
+    func testUsesTheScreenWithMostOfTheWindow() {
+        let right = CGRect(x: 1511, y: 0, width: 1920, height: 1080)
+        XCTAssertEqual(WindowAction.area(for: window, among: [area, right]), area)
+        XCTAssertEqual(WindowAction.area(for: window.offsetBy(dx: 1300, dy: 0), among: [area, right]), right)
+        XCTAssertEqual(WindowAction.area(for: window.offsetBy(dx: 9000, dy: 0), among: [area, right]), area)
+        XCTAssertNil(WindowAction.area(for: window, among: []))
+    }
+
+    func testShortcutsInTheConfig() throws {
+        func config(_ resize: String) throws -> Config {
+            let json = #"{"shortcuts": {"resize": \#(resize)}, "workspaces": [{"name": "A", "icon": "globe", "apps": {}}]}"#
+            return try Config(json: Data(json.utf8))
+        }
+        func problem(_ resize: String) -> String? {
+            do { _ = try config(resize) } catch { return Config.explain(error) }
+            return nil
+        }
+        XCTAssertTrue(Config(workspaces: []).shortcuts.resize.isEmpty)
+        let good = try config(#"{"leftHalf": "ctrl+opt+left", "maximize": "none"}"#)
+        XCTAssertEqual(good.shortcuts.resize[.leftHalf], Shortcut("ctrl+opt+left"))
+        XCTAssertEqual(try Config(json: good.json()), good)
+        XCTAssertTrue(String(decoding: try good.json(), as: UTF8.self).contains(#""leftHalf" : "ctrl+opt+left""#))
+
+        XCTAssertTrue(problem(#"{"lefthalf": "ctrl+opt+left"}"#)!.contains("unknown action \"lefthalf\""))
+        XCTAssertTrue(problem(#"{"leftHalf": "ctrl+h"}"#)!.contains("used twice"))
+        XCTAssertTrue(problem(#"{"leftHalf": "ctrl+opt+1", "rightHalf": "opt+ctrl+1"}"#)!.contains("used twice"))
+        XCTAssertTrue(problem(#"{"leftHalf": "shift+a"}"#)!.contains("needs cmd, opt or ctrl"))
+    }
+}

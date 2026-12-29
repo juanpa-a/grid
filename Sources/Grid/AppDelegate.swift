@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let previews = Previews()
     private let hotKeys = HotKeys()
     private let swipe = SwipeTap()
+    private let resizer = WindowResizer()
     private lazy var workspaces = Workspaces(windows: windows, workspaces: store.config.workspaces)
     private lazy var switcher = Switcher(windows: windows, previews: previews, workspaces: workspaces)
     private lazy var overview = Overview(
@@ -182,6 +183,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hotKeys.add(shortcut) { [weak self] in
                 // The welcome message would keep the clicks for itself.
                 if NSApplication.shared.modalWindow == nil { self?.overview.toggle() }
+            }
+        }
+        for (action, shortcut) in config.shortcuts.resize {
+            hotKeys.add(shortcut) { [weak self] in
+                // The window in use is under the panel, or on its way out.
+                guard let self, !self.overview.isOpen, !self.switcher.isOpen, !self.slide.isShowing else { return }
+                self.resizer.perform(action)
             }
         }
     }
