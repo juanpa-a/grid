@@ -17,15 +17,16 @@ final class WindowResizer {
                   let area = WindowAction.area(for: current, among: areas) else { return }
             let target = action == .restore ? history.original(of: window.id, now: current) : action.frame(for: current, in: area)
             guard let target else { return }
-            window.move(to: target)
-            guard let result = window.frame else { return }
-            let kept = WindowAction.keep(result, in: WindowAction.area(for: target, among: areas) ?? area)
-            // A window put back stays where the person had it, even if part of it is off the screen.
-            if action != .restore, kept.origin != result.origin { window.move(to: kept.origin) }
-            if action == .restore {
-                history.forget(window.id)
-            } else {
-                history.record(window.id, from: current, to: window.frame ?? kept)
+            AX.withoutAnimation(in: pid) {
+                window.move(to: target)
+                // A window put back stays where the person had it, even if part of it is off the screen.
+                guard action != .restore else { return history.forget(window.id) }
+                guard let result = window.frame else { return }
+                // Some apps choose another size, such as a whole number of lines of text.
+                let final = action == .reasonableSize
+                    ? WindowAction.center.frame(for: result, in: area) ?? result : WindowAction.keep(result, in: area)
+                if final.origin != result.origin { window.move(to: final.origin) }
+                history.record(window.id, from: current, to: window.frame ?? final)
             }
         }
     }

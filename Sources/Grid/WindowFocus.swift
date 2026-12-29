@@ -52,6 +52,16 @@ enum AX {
         return Window(id: id, element: element)
     }
 
+    /// Apps with this on, like Electron ones, animate each change of size, and lose a move that comes meanwhile.
+    static func withoutAnimation(in pid: pid_t, _ body: () -> Void) {
+        let app = AXUIElementCreateApplication(pid), attribute = "AXEnhancedUserInterface"
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        let isAnimated = copy(app, attribute) as? Bool ?? false
+        if isAnimated { AXUIElementSetAttributeValue(app, attribute as CFString, kCFBooleanFalse) }
+        body()
+        if isAnimated { AXUIElementSetAttributeValue(app, attribute as CFString, kCFBooleanTrue) }
+    }
+
     /// Positions have their origin at the top left of the main screen.
     struct Window {
         let id: CGWindowID
