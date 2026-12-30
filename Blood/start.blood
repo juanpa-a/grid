@@ -63,6 +63,8 @@ pub fn launch(raw: u64) needs { Mac, Cocoa, Camera } {
     watch_system(g.menus.listener)
     let is_new = g.store.is_new
     std.hot.box_put<Grid>(raw, move g)
+    // What was told while Grid was being made.
+    Mac.run(Mac.main_queue(), raw, Mac.on_drain())
     if is_new { welcome() }
     if !Mac.is_trusted() {
         let _ = Cocoa.ask_to_listen(Cocoa.table(Cocoa.table_class(), Cocoa.truth(Cocoa.number_class(), true), ns("AXTrustedCheckOptionPrompt")))

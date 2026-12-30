@@ -30,13 +30,14 @@ pub enum Notice {
     Icons { apps: Vec<str>, images: Vec<Option<Ref>> }
 }
 
-/// From any thread. The main one gets to it as soon as it is free.
+/// From any thread. The main one gets to it as soon as it is free. While Grid is still being made there is nobody
+/// to call yet, so the notice waits for the first turn.
 pub fn tell(side: u64, move notice: Notice) needs { Mac } {
     let s = take_side(side)
     s.notices.push(move notice)
     let main = s.main
     put_side(side, move s)
-    Mac.run(Mac.main_queue(), main, Mac.on_drain())
+    if main != 0 { Mac.run(Mac.main_queue(), main, Mac.on_drain()) }
 }
 
 priv fn side_of(object: u64) -> u64 needs { Cocoa } { field(object, c"grid_side") }
