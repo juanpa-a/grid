@@ -1,0 +1,226 @@
+/// The few Objective-C classes of Grid. macOS calls their methods, which only write down what happened: the main
+/// thread reads it on its next turn, when nothing else is halfway.
+namespace grid
+
+@derive(Copy, Eq)
+pub enum MouseKind { Moved, Down, Dragged, Up, RightDown }
+
+@derive(Copy)
+pub struct Mouse { panel: u32, kind: MouseKind, at: Point, on_screen: Point, clicks: i64 }
+
+/// Something that happened outside, waiting for the main thread.
+pub enum Notice {
+    AppActivated { app: str }
+    AppHidden { app: str }
+    AppShown { app: str }
+    AppQuit { pid: i32 }
+    AppsChanged
+    ScreensChanged
+    Locked { on: bool }
+    /// Another user has the screen.
+    SwitchedOut { on: bool }
+    Mouse { mouse: Mouse }
+    ClickOutside
+    TypingEnded { is_saving: bool }
+    /// Which item of the menu that was filled last.
+    Chosen { index: u64 }
+    Sources { round: u64, content: Option<Ref> }
+    Photo { number: u64, image: Option<Ref> }
+    RunningIcon { pid: i32, image: Ref }
+    Icons { apps: Vec<str>, images: Vec<Option<Ref>> }
+}
+
+/// From any thread. The main one gets to it as soon as it is free.
+pub fn tell(side: u64, move notice: Notice) needs { Mac } {
+    let s = take_side(side)
+    s.notices.push(move notice)
+    let main = s.main
+    put_side(side, move s)
+    Mac.run(Mac.main_queue(), main, Mac.on_drain())
+}
+
+priv fn side_of(object: u64) -> u64 needs { Cocoa } { field(object, c"grid_side") }
+
+priv fn field(object: u64, name: std.ffi.CStr) -> u64 needs { Cocoa } {
+    let value: u64 = 0
+    let _ = Cocoa.field_get(Ref { raw: object }, name, mut value)
+    value
+}
+
+// The view with the tiles
+
+@c_fn("grid_yes")
+pub fn yes(_object: u64, _name: u64) -> u8 { 1 }
+
+@c_fn("grid_yes_to")
+pub fn yes_to(_object: u64, _name: u64, _event: u64) -> u8 { 1 }
+
+pub const FIELD_TAG: i64 = 4752
+
+/// Everything is for the panel itself, except while a name is being typed: then clicks on it move the cursor.
+@c_fn("grid_hit")
+pub fn hit(view: Ref, _name: u64, move at: Point) -> u64 needs { Cocoa } {
+    let .Some(parent) = Cocoa.superview(view) else { return 0 }
+    let inside = Cocoa.convert(view, at, .Some(parent))
+    if Cocoa.view_tagged(view, FIELD_TAG) is .Some(typed) {
+        if !Cocoa.is_hidden(typed) && Cocoa.frame(typed).contains(inside) {
+            return match Cocoa.hit(typed, inside) { .Some(v) => v.raw, .None => 0 }
+        }
+    }
+    if Cocoa.frame(view).contains(at) { view.raw } else { 0 }
+}
+
+priv fn heard(view: u64, event: u64, kind: MouseKind) needs { Mac, Cocoa } {
+    let e = Ref { raw: event }
+    let clicks = if kind == .Moved { 0 } else { Cocoa.clicks(e) }
+    tell(side_of(view), .Mouse { mouse: Mouse {
+        panel: field(view, c"grid_panel").to_u32(), kind, at: Cocoa.convert(Ref { raw: view }, Cocoa.event_place(e), .None),
+        on_screen: Cocoa.mouse(Cocoa.event_class()), clicks,
+    } })
+}
+
+@c_fn("grid_mouse_moved")
+pub fn mouse_moved(view: u64, _name: u64, event: u64) needs { Mac, Cocoa } { heard(view, event, .Moved) }
+
+@c_fn("grid_mouse_down")
+pub fn mouse_down(view: u64, _name: u64, event: u64) needs { Mac, Cocoa } { heard(view, event, .Down) }
+
+@c_fn("grid_mouse_dragged")
+pub fn mouse_dragged(view: u64, _name: u64, event: u64) needs { Mac, Cocoa } { heard(view, event, .Dragged) }
+
+@c_fn("grid_mouse_up")
+pub fn mouse_up(view: u64, _name: u64, event: u64) needs { Mac, Cocoa } { heard(view, event, .Up) }
+
+@c_fn("grid_right_mouse_down")
+pub fn right_mouse_down(view: u64, _name: u64, event: u64) needs { Mac, Cocoa } { heard(view, event, .RightDown) }
+
+// The one that listens to macOS
+
+@c_fn("grid_app_note")
+pub fn app_note(listener: u64, _name: u64, note: u64) needs { Mac, Cocoa } {
+    let n = Ref { raw: note }
+    let .Some(details) = Cocoa.note_details(n) else { return }
+    let .Some(app) = Mac.value(details, ns("NSWorkspaceApplicationKey")) else { return }
+    let id = text_of(Mac.bundle(app))
+    let name = text_of(Cocoa.note_name(n))
+    tell(side_of(listener), if name == "NSWorkspaceDidActivateApplicationNotification" { .AppActivated { app: id } }
+        else if name == "NSWorkspaceDidHideApplicationNotification" { .AppHidden { app: id } }
+        else if name == "NSWorkspaceDidUnhideApplicationNotification" { .AppShown { app: id } }
+        else { .AppQuit { pid: Mac.pid(app) } })
+}
+
+@c_fn("grid_note")
+pub fn note(listener: u64, _name: u64, note: u64) needs { Mac, Cocoa } {
+    let name = text_of(Cocoa.note_name(Ref { raw: note }))
+    tell(side_of(listener), if name == "com.apple.screenIsLocked" { .Locked { on: true } }
+        else if name == "com.apple.screenIsUnlocked" { .Locked { on: false } }
+        else if name == "NSWorkspaceSessionDidResignActiveNotification" { .SwitchedOut { on: true } }
+        else if name == "NSWorkspaceSessionDidBecomeActiveNotification" { .SwitchedOut { on: false } }
+        else { .ScreensChanged })
+}
+
+@c_fn("grid_apps_changed")
+pub fn apps_changed(listener: u64, _name: u64, _path: u64, _object: u64, _change: u64, _context: u64) needs { Mac, Cocoa } {
+    tell(side_of(listener), .AppsChanged)
+}
+
+@c_fn("grid_choose")
+pub fn choose(listener: u64, _name: u64, item: u64) needs { Mac, Cocoa } {
+    tell(side_of(listener), .Chosen { index: Cocoa.tag(Ref { raw: item }).to_u64() })
+}
+
+@c_fn("grid_typing_ended")
+pub fn typing_ended(listener: u64, _name: u64, _note: u64) needs { Mac, Cocoa } {
+    tell(side_of(listener), .TypingEnded { is_saving: true })
+}
+
+/// Return and Escape. The rest of the keys do what they do in any field.
+@c_fn("grid_typing_command")
+pub fn typing_command(listener: u64, _name: u64, _field: u64, _editor: u64, command: Selector) -> u8 needs { Mac, Cocoa } {
+    let is_saving = command == Cocoa.selector(c"insertNewline:")
+    if !is_saving && command != Cocoa.selector(c"cancelOperation:") { return 0 }
+    tell(side_of(listener), .TypingEnded { is_saving })
+    1
+}
+
+/// `None` if the name is taken, which only a bug could cause.
+priv fn make_class(parent: Class, name: std.ffi.CStr) -> Option<Class> needs { Cocoa } {
+    let .Some(class) = Cocoa.class_make(parent, name, 0) else { return .None }
+    let _ = Cocoa.class_field(class, c"grid_side", 8, 3, c"Q")
+    let _ = Cocoa.class_field(class, c"grid_panel", 8, 3, c"Q")
+    .Some(class)
+}
+
+/// The classes, made once when Grid opens.
+pub fn make_classes() -> bool needs { Cocoa } {
+    let .Some(flipped) = make_class(Cocoa.view_class(), c"GridFlippedView") else { return false }
+    let _ = Cocoa.method_flag(flipped, Cocoa.selector(c"isFlipped"), Cocoa.on_yes(), c"c@:")
+    Cocoa.class_ready(flipped)
+
+    let .Some(tiles) = Cocoa.class_make(flipped, c"GridTilesView", 0) else { return false }
+    let _ = Cocoa.method_flag_of(tiles, Cocoa.selector(c"acceptsFirstMouse:"), Cocoa.on_yes_to(), c"c@:@")
+    let _ = Cocoa.method_hit(tiles, Cocoa.selector(c"hitTest:"), Cocoa.on_hit(), c"@@:{CGPoint=dd}")
+    let _ = Cocoa.method(tiles, Cocoa.selector(c"mouseMoved:"), Cocoa.on_mouse_moved(), c"v@:@")
+    let _ = Cocoa.method(tiles, Cocoa.selector(c"mouseDown:"), Cocoa.on_mouse_down(), c"v@:@")
+    let _ = Cocoa.method(tiles, Cocoa.selector(c"mouseDragged:"), Cocoa.on_mouse_dragged(), c"v@:@")
+    let _ = Cocoa.method(tiles, Cocoa.selector(c"mouseUp:"), Cocoa.on_mouse_up(), c"v@:@")
+    let _ = Cocoa.method(tiles, Cocoa.selector(c"rightMouseDown:"), Cocoa.on_right_mouse_down(), c"v@:@")
+    Cocoa.class_ready(tiles)
+
+    // A panel is one of these only while a name is being typed.
+    let .Some(panel) = Cocoa.class_named(c"NSPanel") else { return false }
+    let .Some(typing) = Cocoa.class_make(panel, c"GridTypingPanel", 0) else { return false }
+    let _ = Cocoa.method_flag(typing, Cocoa.selector(c"canBecomeKeyWindow"), Cocoa.on_yes(), c"c@:")
+    Cocoa.class_ready(typing)
+
+    let .Some(object) = Cocoa.class_named(c"NSObject") else { return false }
+    let .Some(listener) = make_class(object, c"GridListener") else { return false }
+    let _ = Cocoa.method(listener, Cocoa.selector(c"appNote:"), Cocoa.on_app_note(), c"v@:@")
+    let _ = Cocoa.method(listener, Cocoa.selector(c"note:"), Cocoa.on_note(), c"v@:@")
+    let _ = Cocoa.method(listener, Cocoa.selector(c"quits:"), Cocoa.on_quit(), c"v@:@")
+    let _ = Cocoa.method(listener, Cocoa.selector(c"choose:"), Cocoa.on_choose(), c"v@:@")
+    let _ = Cocoa.method(listener, Cocoa.selector(c"menuNeedsUpdate:"), Cocoa.on_fill_menu(), c"v@:@")
+    let _ = Cocoa.method(listener, Cocoa.selector(c"controlTextDidEndEditing:"), Cocoa.on_typing_ended(), c"v@:@")
+    let _ = Cocoa.method_command(
+        listener, Cocoa.selector(c"control:textView:doCommandBySelector:"), Cocoa.on_typing_command(), c"c@:@@:",
+    )
+    let _ = Cocoa.method_change(
+        listener, Cocoa.selector(c"observeValueForKeyPath:ofObject:change:context:"), Cocoa.on_apps_changed(), c"v@:@@@^v",
+    )
+    Cocoa.class_ready(listener)
+    true
+}
+
+/// One of ours, that knows whom to tell.
+pub fn make_one(name: std.ffi.CStr, side: u64, panel: u32) -> Ref needs { Cocoa } {
+    let one = match Cocoa.class_named(name) { .Some(c) => Cocoa.new(c), .None => Cocoa.new(Cocoa.view_class()) }
+    let _ = Cocoa.field_set(one, c"grid_side", side)
+    let _ = Cocoa.field_set(one, c"grid_panel", panel.to_u64())
+    one
+}
+
+// Clicks in other apps
+
+/// Gives back what stops it. It is a door because blocks need services that only a door can wire.
+@export("grid_watch_clicks")
+pub fn watch_clicks(side: u64) -> u64 {
+    provide { Mac, Cocoa, Blocks, objc.BlockSys, objc.DarwinBlockRuntime } {
+        let block = Blocks.on_event({ _ => tell(side, .ClickOutside) })
+        // Left and right buttons.
+        let monitor = Blocks.monitor(Cocoa.event_class(), (1 << 1) | (1 << 3), block)
+        objc.block_release(move block)
+        match monitor { .Some(m) => Cocoa.retain(m).raw, .None => 0 }
+    }
+}
+
+/// Calls that answer through a block.
+extern service Blocks {
+    @objc_block("repeatable") fn on_event(f: (Ref) -> ()) -> objc.ObjcBlock<fn(Ref) -> ()>
+    @objc("addGlobalMonitorForEventsMatchingMask:handler:")
+    fn monitor(class: Class, mask: u64, done: objc.ObjcBlock<fn(Ref) -> ()>) -> Option<Ref>
+    @objc_block("repeatable") fn on_answer(f: (Option<Ref>, Option<Ref>) -> ()) -> objc.ObjcBlock<fn(Option<Ref>, Option<Ref>) -> ()>
+    @objc("getShareableContentExcludingDesktopWindows:onScreenWindowsOnly:completionHandler:")
+    fn find_content(class: Class, no_desktop: bool, on_screen: bool, done: objc.ObjcBlock<fn(Option<Ref>, Option<Ref>) -> ()>)
+    @objc("captureScreenshotWithFilter:configuration:completionHandler:")
+    fn capture(class: Class, filter: Ref, config: Ref, done: objc.ObjcBlock<fn(Option<Ref>, Option<Ref>) -> ()>)
+}

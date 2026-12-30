@@ -1,0 +1,123 @@
+/// App icons by bundle ID, whether the app is open or not. Reading one can take tens of milliseconds, so it
+/// happens in the background before anybody needs it.
+namespace grid
+
+pub struct Icons {
+    /// The ones to look for the next time somebody calls `read_icons`.
+    wanted: Vec<str>
+    known: Map<str, Ref>
+    /// Of the open apps, by process. Two copies of an app can have different ones.
+    running: Map<i32, Ref>
+    requested: Set<str>
+    queue: u64
+}
+
+pub fn Icons.new() -> Icons needs { Mac } {
+    Icons { wanted: [], known: Map.new(), running: Map.new(), requested: Set.new(), queue: Mac.serial_queue(c"grid.icons", 0) }
+}
+
+/// For the thread that reads icons: the one of an open app, or the ones of these IDs.
+pub struct IconJob { pid: i32, app: Option<Ref>, apps: Vec<str> }
+
+priv fn send_icon_job(g: Grid, move job: IconJob) needs { Mac } {
+    let s = take_side(g.side)
+    s.icons.push(move job)
+    put_side(g.side, move s)
+    Mac.run_serial(g.icons.queue, g.side, Mac.on_read_icons())
+}
+
+/// Nothing if it is no longer installed.
+pub fn icon_of(g: Grid, app: str) -> Option<Ref> {
+    match g.icons.known.get_view(app) { .Some(i) => .Some(i.to_owned()), .None => .None }
+}
+
+pub fn icon_of_process(mut g: Grid, pid: i32) -> Option<Ref> needs { Mac } {
+    if g.icons.running.get_view(pid) is .Some(i) { return .Some(i.to_owned()) }
+    // Some apps start without a Dock icon and get one later.
+    learn_icon(mut g, pid)
+    .None
+}
+
+pub fn learn_icon(mut g: Grid, pid: i32) needs { Mac } {
+    let .Some(app) = Mac.app(Mac.app_class(), pid) else { return }
+    send_icon_job(g, IconJob { pid, app: .Some(Mac.retain(app)), apps: [] })
+}
+
+pub fn forget_icon(mut g: Grid, pid: i32) needs { Mac } {
+    if g.icons.running.remove(pid) is .Some(i) { Mac.release(i) }
+}
+
+pub fn read_icons(mut g: Grid) needs { Mac } {
+    let missing: Vec<str> = []
+    for app in g.icons.wanted { if !g.icons.requested.contains(app) { missing.push(app.clone()) } }
+    for app in missing { let _ = g.icons.requested.insert(app.clone()) }
+    g.icons.wanted.clear()
+    if missing.is_empty() { return }
+    send_icon_job(g, IconJob { pid: 0, app: .None, apps: move missing })
+}
+
+pub fn running_icon_read(mut g: Grid, pid: i32, image: Ref) needs { Mac } {
+    forget_icon(mut g, pid)
+    g.icons.running.insert(pid, image)
+}
+
+/// Tells whether there is any new one.
+pub fn icons_read(mut g: Grid, apps: [str], images: [Option<Ref>]) -> bool needs { Mac } {
+    let is_new = false
+    for i in 0..apps.len() {
+        // The rest are looked for again next time, in case they get installed.
+        let .Some(image) = images[i] else {
+            let _ = g.icons.requested.remove(apps[i])
+            continue
+        }
+        if g.icons.known.remove(apps[i]) is .Some(old) { Mac.release(old) }
+        g.icons.known.insert(apps[i].clone(), image)
+        is_new = true
+    }
+    is_new
+}
+
+/// On the queue of the icons.
+@c_fn("grid_read_icons")
+pub fn read_next_icons(side: u64) needs { Mac, Cocoa } {
+    let s = take_side(side)
+    let next = s.icons.try_remove(0)
+    put_side(side, move s)
+    let .Some(job) = next else { return }
+    let pool = Cocoa.pool_open()
+    if job.app is .Some(app) {
+        if Cocoa.app_icon(app) is .Some(icon) {
+            if drawn(icon) is .Some(image) { tell(side, .RunningIcon { pid: job.pid, image }) }
+        }
+        Mac.release(app)
+    } else {
+        let images: Vec<Option<Ref>> = []
+        for app in job.apps { images.push(read_icon(app)) }
+        tell(side, .Icons { apps: job.apps.clone(), images: move images })
+    }
+    Cocoa.pool_close(pool)
+}
+
+priv fn read_icon(app: str) -> Option<Ref> needs { Mac, Cocoa } {
+    let workspace = Mac.workspace(Mac.workspace_class())
+    let id = ns(app)
+    let found: Option<Ref> = .None
+    if Cocoa.app_url(workspace, id) is .Some(url) {
+        if Cocoa.path(url) is .Some(path) {
+            if Mac.access(c_path(text_of(.Some(path))), 0) == 0 { found = Cocoa.file_icon(workspace, path) }
+        }
+    }
+    if found is .None {
+        let open = Cocoa.running_with(Cocoa.running_class(), id)
+        if Mac.count(open) > 0 { if Mac.item(open, 0) is .Some(a) { found = Cocoa.app_icon(a) } }
+    }
+    let .Some(icon) = found else { return .None }
+    match drawn(icon) { .Some(d) => .Some(d), .None => .Some(Mac.retain(icon)) }
+}
+
+/// The same image as plain pixels, so drawing it later takes no time. It is ours.
+priv fn drawn(icon: Ref) -> Option<Ref> needs { Cocoa } {
+    let frame = Rect { x: 0.0, y: 0.0, width: 128.0, height: 128.0 }
+    let .Some(pixels) = Cocoa.cg_image(icon, mut frame, .None, .None) else { return .None }
+    .Some(Cocoa.image_init(Cocoa.alloc(Cocoa.image_class()), pixels, Size { width: frame.width, height: frame.height }))
+}

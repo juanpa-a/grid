@@ -1,0 +1,221 @@
+namespace grid
+
+priv fn space(name: str, apps: [(str, str)]) -> Workspace {
+    let w = Workspace { name: name.clone() }
+    for a in apps { w.put(a.0, a.1) }
+    w
+}
+
+priv fn some_workspaces() -> Vec<Workspace> {
+    [
+        space("Mail", [("mail", "Mail")]),
+        space("Web", [("safari", "Safari"), ("messages", "Messages")]),
+        space("Notes", [("notes", "Notes")]),
+        space("Code", [("xcode", "Xcode"), ("terminal", "Terminal")]),
+        space("Music", [("music", "Music")]),
+    ]
+}
+
+priv fn set_of(names: [str]) -> Set<str> {
+    let s: Set<str> = Set.new()
+    for n in names { let _ = s.insert(n.clone()) }
+    s
+}
+
+priv fn open_apps() -> Set<str> { set_of(["mail", "safari", "messages", "xcode", "terminal", "finder"]) }
+
+priv fn model_at(app: str) -> WorkspaceModel { WorkspaceModel.new(some_workspaces(), .Some(app.clone()), open_apps()) }
+
+test "starts where the frontmost app lives" {
+    assert model_at("xcode").active().name == "Code"
+    assert model_at("finder").active().name == "Mail"
+    assert WorkspaceModel.new(some_workspaces(), .None, set_of(["music"])).active().name == "Music"
+    assert WorkspaceModel.new(some_workspaces(), .None, set_of([])).active().name == "Mail"
+}
+
+test "in a line skips empty workspaces and stops at the ends" {
+    let m = model_at("safari")
+    let open = open_apps()
+    assert m.neighbor(.Right, 0, open) == Option.Some(3u64)
+    assert m.neighbor(.Left, 0, open) == Option.Some(0u64)
+    assert m.neighbor(.Down, 0, open) is .None
+    m.activate(3)
+    assert m.neighbor(.Right, 0, open) is .None
+    m.activate(0)
+    assert m.neighbor(.Left, 0, open) is .None
+}
+
+priv const PLACES: [str; 6] = ["Mail", "Web", "Notes", "Code", "Music", "Photos"]
+
+/// Every direction from each place that can be reached, as "left right up down".
+priv fn map(open: [str]) -> Map<str, str> {
+    let spaces: Vec<Workspace> = []
+    for p in PLACES { spaces.push(space(p, [(p.clone(), p.clone())])) }
+    let apps = set_of(open)
+    let m = WorkspaceModel.new(move spaces, .None, apps)
+    let found: Map<str, str> = Map.new()
+    let pending: Vec<u64> = [m.active_index]
+    while pending.try_pop() is .Some(index) {
+        if found.contains_str(PLACES[index]) { continue }
+        m.activate(index)
+        let line: Vec<str> = []
+        for d in DIRECTIONS {
+            match m.neighbor(d, 3, apps) {
+                .Some(next) => {
+                    line.push(PLACES[next].clone())
+                    pending.push(next)
+                }
+                .None => line.push("-")
+            }
+        }
+        found.insert(PLACES[index].clone(), "${line[0]} ${line[1]} ${line[2]} ${line[3]}")
+    }
+    found
+}
+
+priv fn goes(m: Map<str, str>, name: str) -> str { m.lookup_str(name) ?? "nowhere" }
+
+test "the grid shrinks to a rectangle" {
+    let a = map(["Mail", "Web", "Code"])
+    assert a.len() == 4
+    assert goes(a, "Mail") == "- Web - Code"
+    assert goes(a, "Web") == "Mail - - Music"
+    assert goes(a, "Code") == "- Music Mail -"
+    assert goes(a, "Music") == "Code - Web -"
+    let b = map(["Mail", "Code"])
+    assert b.len() == 2 && goes(b, "Mail") == "- - - Code" && goes(b, "Code") == "- - Mail -"
+    let c = map(["Mail", "Notes"])
+    assert c.len() == 2 && goes(c, "Mail") == "- Notes - -" && goes(c, "Notes") == "Mail - - -"
+    let d = map(["Web"])
+    assert d.len() == 1 && goes(d, "Web") == "- - - -"
+    let e = map(["Mail", "Photos"])
+    assert e.len() == 4
+    assert goes(e, "Mail") == "- Notes - Code"
+    assert goes(e, "Notes") == "Mail - - Photos"
+    assert goes(e, "Code") == "- Photos Mail -"
+    assert goes(e, "Photos") == "Code - Notes -"
+    assert map(PLACES).len() == 6
+}
+
+test "a workspace without apps can be reached" {
+    let running = set_of(["safari"])
+    let m = WorkspaceModel.new([space("Web", []), space("New", [("safari", "Safari")])], .Some("safari"), running)
+    assert m.neighbor(.Left, 3, running) == Option.Some(0u64)
+    m.activate(0)
+    assert m.neighbor(.Right, 3, running) == Option.Some(1u64)
+}
+
+test "ignores a workspace that does not exist" {
+    let m = model_at("safari")
+    m.activate(9)
+    assert m.active_index == 1
+}
+
+test "every open workspace can be reached, and the opposite key comes back" {
+    let back: [u64; 4] = [1, 0, 3, 2]
+    for mask in 1u64..64 {
+        let open: Vec<str> = []
+        for i in 0u64..6 { if (mask >> i) & 1 == 1 { open.push(PLACES[i].clone()) } }
+        let found = map(open)
+        for name in open { assert found.contains_str(name) }
+        let spaces: Vec<Workspace> = []
+        for p in PLACES { spaces.push(space(p, [(p.clone(), p.clone())])) }
+        let apps = set_of(open)
+        let grid = WorkspaceModel.new(move spaces, .None, apps).reachable(3, apps)
+        let rows: Set<u64> = Set.new()
+        let columns: Set<u64> = Set.new()
+        let count: u64 = 0
+        for i in 0u64..6 {
+            assert grid[i] == found.contains_str(PLACES[i])
+            if grid[i] {
+                count += 1
+                let _ = rows.insert(i / 3)
+                let _ = columns.insert(i % 3)
+            }
+        }
+        assert count == rows.len() * columns.len()
+        for name in open {
+            let next = std.text.split(goes(found, name), " ")
+            for d in 0u64..4 {
+                if !apps.contains_str(next[d]) { continue }
+                let there = std.text.split(goes(found, next[d]), " ")
+                assert there[back[d]] == name
+            }
+        }
+    }
+}
+
+test "shows members, hides the rest and leaves unassigned apps alone" {
+    let m = model_at("safari")
+    assert m.visibility("messages") == Visibility.Shown
+    assert m.visibility("xcode") == Visibility.Hidden
+    assert m.visibility("finder") == Visibility.Untouched
+}
+
+test "an app in two workspaces stays in the active one" {
+    let shared = some_workspaces()
+    shared[3].put("safari", "Safari")
+    let m = WorkspaceModel.new(move shared, .Some("safari"), open_apps())
+    assert m.active().name == "Web"
+    m.activate(3)
+    assert m.owner("safari") == Option.Some(3u64)
+    assert m.visibility("safari") == Visibility.Shown
+    assert m.visibility("messages") == Visibility.Hidden
+}
+
+test "apps hidden by hand stay hidden" {
+    let m = model_at("safari")
+    m.did_hide("messages")
+    m.activate(3)
+    m.did_hide("safari") // the switch hid it, not the person
+    m.activate(1)
+    assert m.visibility("messages") == Visibility.Untouched
+    assert m.visibility("safari") == Visibility.Shown
+    m.did_unhide("messages")
+    assert m.visibility("messages") == Visibility.Shown
+}
+
+test "editing keeps the same workspace active" {
+    let m = model_at("safari")
+    let reversed: Vec<Workspace> = []
+    for w in some_workspaces() { let _ = reversed.insert(0, w.clone()) ?? () }
+    m.replace(move reversed)
+    assert m.active().name == "Web"
+    m.replace([space("Mail", [("mail", "Mail")])])
+    assert m.active().name == "Mail"
+}
+
+test "renaming keeps the same workspace active" {
+    let m = model_at("safari")
+    let renamed = some_workspaces()
+    renamed[1].name = "Browsing"
+    m.replace(move renamed)
+    assert m.active().name == "Browsing"
+}
+
+test "the app below does not keep the focus" {
+    assert arrival_step(1, .Some(2), [2, 1], false) == ArrivalStep.Focus
+    assert arrival_step(1, .Some(2), [1, 2], false) == ArrivalStep.Focus
+    assert arrival_step(1, .Some(1), [2, 1], false) == ArrivalStep.Focus
+    assert arrival_step(1, .Some(1), [1, 2], false) == ArrivalStep.Done
+}
+
+test "waits once for a slow app" {
+    assert arrival_step(1, .Some(2), [2], false) == ArrivalStep.Wait
+    assert arrival_step(1, .Some(2), [2], true) == ArrivalStep.GiveUp
+    assert arrival_step(1, .Some(2), [2, 1], true) == ArrivalStep.Focus
+}
+
+priv fn ordered(xs: [i64]) -> Vec<i64> {
+    let v: Vec<i64> = []
+    for x in xs { v.push(x) }
+    let _ = bring_first(mut v) { x => x == 1 }
+    v
+}
+
+test "the app in use goes first" {
+    assert ordered([2, 1, 3, 1]) == [1, 2, 3, 1]
+    assert ordered([1, 2]) == [1, 2]
+    assert ordered([2, 3]) == [2, 3]
+    assert ordered([]).is_empty()
+}

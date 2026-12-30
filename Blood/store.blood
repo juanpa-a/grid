@@ -1,0 +1,129 @@
+/// Keeps `config.json` and what the app is using in step, in both directions.
+namespace grid
+
+pub struct Store {
+    path: str
+    config: Config
+    /// Set when the file has a mistake. Meanwhile the last good version stays in use.
+    problem: Option<str> = Option.None
+    /// The mistake is in the file itself, and not in reaching it.
+    is_broken: bool = false
+    /// There was no file, so this is the first time the app opens.
+    is_new: bool = false
+    watcher: u64 = 0
+    /// Files that were being watched, which macOS says when to close.
+    closing: Vec<i32> = []
+    file: i32 = -1
+}
+
+pub fn Store.open(path: str) -> Store needs { Mac } {
+    let s = Store { path: path.clone(), config: Config.new([Workspace { name: "Main" }]) }
+    if exists(path) {
+        let _ = s.load()
+    } else {
+        s.is_new = true
+        s.write()
+    }
+    s
+}
+
+priv fn exists(path: str) -> bool needs { Mac } { Mac.access(c_path(path), 0) == 0 }
+
+priv fn read_file(path: str) -> Option<Vec<u8>> needs { Mac } {
+    let file = Mac.open(c_path(path), 0)
+    if file < 0 { return .None }
+    defer { let _ = Mac.close(file) }
+    let all: Vec<u8> = []
+    let part: Vec<u8> = std.Vec.zeroed_u8(65536)
+    while true {
+        let n = Mac.read(file, mut part)
+        if n < 0 { return .None }
+        if n == 0 { break }
+        all.push_bytes(part.view_of()[0..n.to_u64()])
+    }
+    .Some(all)
+}
+
+/// Whether something changed.
+pub fn Store.load(mut s: Store) -> bool needs { Mac } {
+    let .Some(bytes) = read_file(s.path) else {
+        s.problem = .Some("it can't be read")
+        // If it is gone there is nothing to lose, so the next change can write it again.
+        s.is_broken = exists(s.path)
+        return false
+    }
+    let loaded = try { Config.from_json(bytes)? } catch {
+        Problem { text } => {
+            s.problem = .Some(text.clone())
+            s.is_broken = true
+            return false
+        }
+    }
+    s.problem = .None
+    s.is_broken = false
+    if loaded == s.config { return false }
+    s.config = move loaded
+    true
+}
+
+/// Leaves a file with mistakes alone: saving over it would lose what the person was writing.
+pub fn Store.save(mut s: Store, move changed: Config) -> bool needs { Mac } {
+    if s.is_broken || changed == s.config { return false }
+    s.config = move changed
+    s.write()
+    true
+}
+
+/// Goes to another file that then takes its place, so nobody ever reads half of it.
+priv fn Store.write(mut s: Store) needs { Mac } {
+    s.problem = if write_file(s.path, s.config.to_json()) { .None } else { .Some("it can't be saved") }
+}
+
+priv fn write_file(path: str, text: str) -> bool needs { Mac } {
+    // It says which apps you use, so other accounts on this Mac have no business reading it.
+    for i in 1..path.len() { if path.byte(i) == 47 { let _ = Mac.make_folder(c_path(path[0..i]), 448) } }
+    let temporary = c_path("$path.XXXXXX")
+    // It is only for its owner from the start.
+    let file = Mac.make_temporary(mut temporary)
+    if file < 0 { return false }
+    let bytes = std.bytes.of_str(text)
+    let done: u64 = 0
+    while done < bytes.len() {
+        let n = Mac.write(file, bytes.view_of()[done..bytes.len()])
+        if n <= 0 { break }
+        done += n.to_u64()
+    }
+    let is_whole = done == bytes.len() && Mac.sync(file) == 0
+    let _ = Mac.close(file)
+    if is_whole && Mac.rename(temporary, c_path(path)) == 0 { return true }
+    let _ = Mac.delete(temporary)
+    false
+}
+
+/// Editors often save by replacing the file, so each change starts watching again.
+pub fn watch_file(mut g: Grid) needs { Mac } {
+    stop_watching(mut g)
+    // Only for its events.
+    let file = Mac.open(c_path(g.store.path), 0x8000)
+    if file < 0 {
+        // Gone for now: some programs delete the file and write another one.
+        after(mut g, .ReadFile, 1.0)
+        return
+    }
+    // Deleted, written or renamed.
+    let source = Mac.source(Mac.file_events(), file.to_u64(), 1 | 2 | 32, Mac.main_queue())
+    Mac.source_context(source, g.me)
+    Mac.source_handler(source, Mac.on_file_changed())
+    Mac.source_on_cancel(source, Mac.on_file_closed())
+    Mac.source_resume(source)
+    g.store.watcher = source
+    g.store.file = file
+}
+
+pub fn stop_watching(mut g: Grid) needs { Mac } {
+    if g.store.watcher == 0 { return }
+    Mac.source_cancel(g.store.watcher)
+    Mac.source_release(g.store.watcher)
+    g.store.closing.push(g.store.file)
+    g.store.watcher = 0
+}

@@ -16,8 +16,8 @@ Each workspace is a set of apps. Going to a workspace shows its apps and hides t
 ## Requirements
 
 - macOS 26 or later.
-- Xcode 26 or later, to build it.
-- Apple silicon or Intel: it builds for the Mac you build it on. Intel has not been confirmed to work.
+- Apple silicon. Blood does not build for Intel Macs.
+- [Blood](https://github.com/anomalyco/blood), to build it, and the command line tools of Xcode (`xcode-select --install`).
 
 ## Install
 
@@ -29,9 +29,9 @@ cd grid
 ./install.sh
 ```
 
-You can also open `Grid.xcodeproj` and press ⌘ R. Either way it copies the app to `~/Applications` and opens it, replacing any copy that is running. ⌘ B does the same.
+It copies the app to `~/Applications` and opens it, replacing any copy that is running. `./build.sh` only builds it, in `build/Grid.app`.
 
-Without an Apple account the app is signed ad hoc, and macOS forgets its permissions each time the code changes. To keep them, create `Config/Local.xcconfig` with your team, as explained in `Config/Signing.xcconfig`. A free account is enough.
+Without an Apple certificate the app is signed ad hoc, and macOS forgets its permissions each time the code changes. To keep them, sign in to Xcode once with your Apple account, which can be a free one, and create an Apple Development certificate. The script uses the first one it finds, or the one named in `GRID_IDENTITY`.
 
 Grid lives in the menu bar and has no Dock icon. Its menu has Open at Login.
 
@@ -41,10 +41,10 @@ To uninstall, turn off Open at Login, quit Grid, and delete `~/Applications/Grid
 
 | Permission | Used for | Without it |
 |---|---|---|
-| Accessibility | Listening for ⌘ Tab and trackpad swipes, and raising a single window | ⌘ Tab and swipes do not work. ⌃ H J K L and the panel do |
+| Accessibility | Listening for ⌘ Tab and trackpad swipes, and raising, moving or resizing a single window | ⌘ Tab, swipes and resizing do not work. ⌃ H J K L and the panel do |
 | Screen Recording | Window previews, window titles and the slide animation | No previews, app names instead of titles, and workspaces change without sliding |
 
-macOS ties these permissions to the app's signature, so it asks again if you change the team or the bundle ID. After changing the bundle ID, quit and delete the old `~/Applications/Grid.app` first.
+macOS ties these permissions to the app's signature, so it asks again if you change the certificate or the bundle ID. After changing the bundle ID, quit and delete the old `~/Applications/Grid.app` first.
 
 ## Privacy
 
@@ -58,6 +58,7 @@ Grid has no network code. It takes pictures of your screen and windows for the p
 | Swipe, off at first | The same. Turn it on with `swipeFingers`. The grid follows your fingers: swipe left to go right, swipe up to go down |
 | ⌃ ; or F1 (fn F1 on most Macs) | Open or close the workspace panel |
 | ⌘ Tab, ⌘ ⇧ Tab | Next or previous window. Release ⌘ to switch |
+| None until you choose them | [Move and resize the window in use](#moving-and-resizing-windows) |
 
 These can be changed in the [config file](#configuration).
 
@@ -133,6 +134,7 @@ If the file does not exist, Grid creates it with one workspace called Main.
 | `shortcuts.up` | `"ctrl+k"` | Workspace above |
 | `shortcuts.right` | `"ctrl+l"` | Workspace on the right |
 | `shortcuts.overview` | `["ctrl+;", "f1"]` | A list. Each one opens the workspace panel |
+| `shortcuts.resize` | `{}` | Action → shortcut, to [move and resize windows](#moving-and-resizing-windows) |
 
 A shortcut is any number of modifiers and one key, joined with `+`:
 
@@ -142,6 +144,32 @@ A shortcut is any number of modifiers and one key, joined with `+`:
 `"none"` turns a shortcut off. For workspaces only, set `windows` to `"none"`. For ⌘ Tab only, set the four directions to `"none"` and `overview` to `[]`.
 
 Keys are positions on a US QWERTY keyboard. On another layout, a letter may be somewhere else: `;` is Ñ on a Spanish one.
+
+### Moving and resizing windows
+
+These have no shortcuts at first. Add the ones you want to `shortcuts.resize`:
+
+```json
+"resize": {
+  "leftHalf": "ctrl+opt+left",
+  "rightHalf": "ctrl+opt+right",
+  "maximize": "ctrl+opt+return"
+}
+```
+
+| Action | Where the window goes |
+|---|---|
+| `leftHalf`, `rightHalf`, `topHalf`, `bottomHalf`, `centerHalf` | Half of the screen |
+| `topLeft`, `topRight`, `bottomLeft`, `bottomRight` | A quarter |
+| `firstThird`, `centerThird`, `lastThird` | A third, from left to right |
+| `firstTwoThirds`, `centerTwoThirds`, `lastTwoThirds` | Two thirds |
+| `maximize`, `almostMaximize` | All of the screen, or 90% of it |
+| `maximizeHeight`, `maximizeWidth` | As tall or as wide as the screen |
+| `reasonableSize` | The middle, at 60% of the screen, up to 1025 × 900 |
+| `center` | The middle, with the same size |
+| `restore` | Back to where it was before these shortcuts |
+
+They act on the window in use, in the screen it is on, and leave full screen windows alone. If another app, such as Raycast or Rectangle, has the same shortcut, turn it off there: both would answer.
 
 ## Limitations
 
@@ -158,41 +186,38 @@ Keys are positions on a US QWERTY keyboard. On another layout, a letter may be s
 
 ## Code
 
-`Sources/Core` has the rules and does not use AppKit.
+Grid is written in [Blood](https://github.com/anomalyco/blood). It draws with AppKit and Core Animation, called directly. Everything is in `Blood`, one file for each thing. These decide, and never call macOS:
 
 | File | What it decides |
 |---|---|
-| `WorkspaceModel` | Which apps show, the shape of the grid and what is next to what |
-| `Config`, `Shortcut` | The JSON file and edits to it |
-| `HotkeyMachine` | What each key does during ⌘ Tab |
-| `SwipeTracker` | When a movement is a swipe |
-| `GridLayout` | Size and position of previews and icons |
+| `model` | Which apps show, the shape of the grid and what is next to what |
+| `config`, `shortcut` | The JSON file and edits to it |
+| `hotkey` | What each key does during ⌘ Tab |
+| `swipe` | When a movement is a swipe |
+| `layout`, `geometry` | Size and position of previews and icons |
 
-`Sources/Grid` is the app.
+And these do it:
 
 | File | What it does |
 |---|---|
-| `AppDelegate` | Creates the parts and connects them |
-| `Workspaces` | Shows, hides and focuses apps |
-| `Slide`, `MapPanel` | The animation: pictures that move over the real switch, which happens underneath |
-| `Switcher`, `Overview` | The ⌘ Tab panel and the workspace panel |
-| `GlassPanel`, `GridView`, `TileView` | What both panels share |
-| `WorkspaceGrid`, `WorkspaceMenu` | Editing with the mouse |
-| `Previews`, `AppIcons` | Window pictures and app icons |
-| `HotKeys`, `EventTap`, `SwipeTap` | Global shortcuts, ⌘ Tab and the trackpad |
-| `WindowList`, `WindowFocus` | Reading the windows and bringing one forward |
-| `ConfigStore`, `StatusMenu` | The config file and the menu bar |
-| `SelfCheck`, `KeyGuard` | The end-to-end check. Debug builds only |
+| `start` | Opens the app and hears what macOS says |
+| `app` | Connects the parts: what each event does |
+| `state` | What the main thread knows, its timers, and what it shares with other threads |
+| `switching`, `windows`, `focus` | Shows, hides and focuses apps, and reads their windows |
+| `slide`, `map` | The animation: pictures that move over the real switch, which happens underneath |
+| `panels`, `view` | The ⌘ Tab panel and the workspace panel, and how they are drawn |
+| `editing`, `menu` | Editing with the mouse, and the menus |
+| `shots`, `icons` | Window pictures and app icons |
+| `keys` | Global shortcuts, ⌘ Tab and the trackpad |
+| `resize` | Where each resize shortcut puts a window, and putting it there |
+| `store` | Reads, watches and saves the config file |
+| `mac`, `cocoa`, `classes` | Every function of macOS that Grid calls, and the few classes it adds |
 
-After a macOS update, look first at `WindowFocus` and `SwipeTap`.
+After a macOS update, look first at `focus` and `keys`. Blood is young and changes often, so `package.blood` says which version to use.
 
 ## Tests
 
-`swift test` runs the tests for `Sources/Core`.
-
-The `Grid e2e` scheme in Xcode runs an end-to-end check on your Mac. It presses the real shortcuts, moves the mouse, shows and hides your apps and edits your real config file, then puts the file back. If it is cut short, there is a copy in `build/check/config-before.json`. Install Grid first, because the check opens the installed copy when it ends.
-
-It starts after three seconds without input. Do not touch the keyboard or mouse until it finishes. The report is saved in `build/check/report.txt`. It lists your open apps and workspaces, so read it before sharing it.
+`cd Blood && blood test` runs the tests of the rules. Nothing tests the panels, the animation or the real shortcuts: check those by hand after a change.
 
 ## License
 

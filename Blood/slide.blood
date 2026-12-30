@@ -1,0 +1,181 @@
+/// Makes the workspaces feel like places on a map: the windows of one leave as the next ones come in
+/// from the side you go to. It only moves pictures, over the real switch, which happens right away.
+namespace grid
+
+priv const DURATION: f64 = 0.22
+/// Past this, a picture that isn't ready costs more than the slide gives.
+priv const PATIENCE: f64 = 0.12
+/// A picture this old can still start a slide.
+priv const SCENE_FRESHNESS: f64 = 0.3
+/// How long to wait for slow apps, before moving aside and before the pictures leave.
+priv const UNCOVER_LIMIT: f64 = 0.15
+priv const LAND_LIMIT: f64 = 0.4
+
+/// What comes next in a slide under way.
+@derive(Copy, Eq)
+priv enum SlideStep { Uncover, Arrive, Land, End }
+
+priv struct Departure { from: str, direction: Direction }
+
+pub struct Slide {
+    is_showing: bool = false
+    is_starting: bool = false
+    /// The workspace whose picture is being taken ahead of time.
+    preparing: Option<str> = Option.None
+    /// The one whose windows were taken before anybody asked to leave it, and when.
+    ready: Option<(str, f64)> = Option.None
+    /// Waits for a picture to leave.
+    departure: Option<Departure> = Option.None
+    /// The number of the picture that each one waits for.
+    prepared_scene: u64 = 0
+    departing_scene: u64 = 0
+    last_scene: u64 = 0
+    /// Pressed while the first picture was being taken.
+    waiting: Vec<Direction> = []
+    step: SlideStep = SlideStep.End
+    limit: f64 = 0.0
+    direction: Direction = Direction.Left
+    destination: str = ""
+}
+
+priv fn take_scene(mut g: Grid, limit: f64) -> u64 needs { Mac, Cocoa, Camera } {
+    g.slide.last_scene += 1
+    let number = g.slide.last_scene
+    take_scene_picture(mut g, number, limit)
+    number
+}
+
+/// The picture is what takes the longest, so it is taken as soon as there is a hint that you are leaving.
+pub fn prepare_slide(mut g: Grid) needs { Mac, Cocoa, Camera } {
+    if g.slide.is_showing || g.slide.is_starting || !(g.slide.preparing is .None) || !is_settled(g) || !is_welcome() { return }
+    read_ahead(mut g)
+    g.slide.preparing = .Some(g.model.active().name.clone())
+    g.slide.prepared_scene = take_scene(mut g, 0.5)
+}
+
+pub fn scene_taken(mut g: Grid, number: u64, is_there: bool) needs { Mac, Cocoa, Camera } {
+    if number == g.slide.prepared_scene {
+        let name = g.slide.preparing.clone()
+        g.slide.preparing = .None
+        g.slide.ready = .None
+        // Somebody may have asked to leave while the picture was on its way.
+        if g.slide.departing_scene == number {
+            depart(mut g, is_there)
+        } else if is_there {
+            if name is .Some(n) { g.slide.ready = .Some((n, now())) }
+        }
+    } else if number == g.slide.departing_scene {
+        depart(mut g, is_there)
+    }
+}
+
+pub fn move_to(mut g: Grid, direction: Direction) needs { Mac, Cocoa, Camera } {
+    if g.slide.is_starting { return g.slide.waiting.push(direction) }
+    let .Some(target) = neighbor(mut g, direction) else { return }
+    if g.slide.is_showing { return travel(mut g, direction, target) }
+    if shot_time(g, .Desktop) is .None || !is_settled(g) || !is_welcome() { return go(mut g, target, true) }
+
+    let here = g.model.active().name.clone()
+    g.slide.is_starting = true
+    g.slide.departure = .Some(Departure { from: here.clone(), direction })
+    let is_ready = match g.slide.ready { .Some(r) => r.0 == here && r.1 > now() - SCENE_FRESHNESS, .None => false }
+    g.slide.ready = .None
+    // The one that is ready, the one on its way or a new one.
+    if is_ready { return depart(mut g, true) }
+    if g.slide.preparing == Option.Some(here) {
+        g.slide.departing_scene = g.slide.prepared_scene
+        after(mut g, .SceneLimit, PATIENCE)
+    } else {
+        g.slide.departing_scene = take_scene(mut g, PATIENCE)
+    }
+}
+
+pub fn depart(mut g: Grid, has_scene: bool) needs { Mac, Cocoa, Camera } {
+    cancel(mut g, .SceneLimit)
+    g.slide.departing_scene = 0
+    g.slide.is_starting = false
+    let leaving = g.slide.departure.clone()
+    g.slide.departure = .None
+    let .Some(d) = move leaving else { return }
+    // The workspaces can be edited, or changed by another route, while the picture is taken.
+    let target: Option<u64> = if g.model.active().name == d.from { neighbor(mut g, d.direction) } else { .None }
+    if target is .Some(index) {
+        if has_scene {
+            g.slide.is_showing = true
+            open_map(mut g, d.from)
+            travel(mut g, d.direction, index)
+        } else { go(mut g, index, true) }
+    }
+    if !g.slide.is_starting { go_on(mut g) }
+}
+
+priv fn slide_later(mut g: Grid, step: SlideStep, seconds: f64) needs { Mac } {
+    g.slide.step = step
+    after(mut g, .Slide, seconds)
+}
+
+priv fn travel(mut g: Grid, direction: Direction, target: u64) needs { Mac, Cocoa, Camera } {
+    let name = g.model.workspaces[target].name.clone()
+    cancel(mut g, .Slide)
+    let is_good = match shot_time(g, .Scene { name: name.clone() }) { .Some(date) => is_faithful(mut g, target, date), .None => false }
+    if is_good {
+        travel_map(mut g, direction, name, true, DURATION)
+        go(mut g, target, true)
+        return slide_later(mut g, .Arrive, DURATION)
+    }
+    go(mut g, target, true)
+    g.slide.is_starting = true
+    g.slide.direction = direction
+    g.slide.destination = move name
+    g.slide.limit = now() + UNCOVER_LIMIT
+    uncover(mut g)
+}
+
+/// Without a faithful picture of where you go, the windows you leave wait for the real ones to be
+/// underneath, and then move aside.
+priv fn uncover(mut g: Grid) needs { Mac, Cocoa, Camera } {
+    if !is_uncovered(mut g) && now() <= g.slide.limit { return slide_later(mut g, .Uncover, 0.008) }
+    let direction = g.slide.direction
+    let destination = g.slide.destination.clone()
+    travel_map(mut g, direction, destination, false, DURATION)
+    slide_later(mut g, .Arrive, DURATION)
+    g.slide.is_starting = false
+    go_on(mut g)
+}
+
+priv fn go_on(mut g: Grid) needs { Mac, Cocoa, Camera } {
+    let next = std.mem.take(mut g.slide.waiting)
+    for d in next { move_to(mut g, d) }
+}
+
+pub fn slide_step(mut g: Grid) needs { Mac, Cocoa, Camera } {
+    match g.slide.step {
+        .Uncover => uncover(mut g)
+        .Arrive => {
+            g.slide.limit = now() + LAND_LIMIT
+            land(mut g)
+        }
+        .Land => land(mut g)
+        .End => {
+            close_map(mut g)
+            g.slide.is_showing = false
+            warm_up_later(mut g)
+            get_ready(mut g, held_modifiers())
+        }
+    }
+}
+
+/// Slow apps are still on their way, so the pictures cover for them.
+priv fn land(mut g: Grid) needs { Mac, Cocoa, Camera } {
+    if !has_arrived(mut g) && now() <= g.slide.limit { return slide_later(mut g, .Land, 0.016) }
+    // The picture can be a bit older than the windows. Fading hides the difference.
+    fade_map(g, 0.08)
+    slide_later(mut g, .End, 0.08)
+}
+
+/// Full screen apps come with their own animation, and some people turn all of them off. With several
+/// displays the apps change in all of them, and moving only one looks worse than moving none.
+priv fn is_welcome() -> bool needs { Mac, Cocoa, Camera } {
+    let s = main_screen()
+    s.displays == 1 && !s.reduces_motion && !s.is_full_screen
+}

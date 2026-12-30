@@ -1,0 +1,96 @@
+namespace grid
+
+priv const AREA: Rect = Rect { x: 0.0, y: 33.0, width: 1511.0, height: 949.0 }
+priv const WINDOW: Rect = Rect { x: 100.0, y: 100.0, width: 600.0, height: 400.0 }
+
+priv fn placed(a: WindowAction) -> Rect { a.frame(WINDOW, AREA) ?? NOWHERE }
+
+priv fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect { Rect { x, y, width, height } }
+
+test "parts fill the screen without gaps" {
+    let rows: [[WindowAction]] = [
+        [WindowAction.LeftHalf, WindowAction.RightHalf],
+        [WindowAction.FirstThird, WindowAction.CenterThird, WindowAction.LastThird],
+        [WindowAction.FirstTwoThirds, WindowAction.LastThird], [WindowAction.FirstThird, WindowAction.LastTwoThirds],
+    ]
+    for row in rows {
+        assert placed(row[0]).x == AREA.x
+        assert placed(row[row.len() - 1]).max_x() == AREA.max_x()
+        for i in 1..row.len() { assert placed(row[i - 1]).max_x() == placed(row[i]).x }
+        for a in row { assert placed(a).height == AREA.height }
+    }
+    assert placed(.TopHalf).max_y() == placed(.BottomHalf).y
+    assert placed(.TopLeft).max_x() == placed(.BottomRight).x && placed(.TopLeft).max_y() == placed(.BottomRight).y
+    assert placed(.BottomRight).max_x() == AREA.max_x() && placed(.BottomRight).max_y() == AREA.max_y()
+    assert placed(.TopRight).x == placed(.BottomLeft).max_x() && placed(.TopRight).max_y() == placed(.BottomLeft).y
+    assert placed(.Maximize) == AREA
+}
+
+test "every action stays on screen" {
+    for a in WINDOW_ACTIONS {
+        if a.1 == .Restore { continue }
+        let f = placed(a.1)
+        assert f.x >= AREA.x && f.y >= AREA.y && f.max_x() <= AREA.max_x() && f.max_y() <= AREA.max_y()
+        assert f.width > 0.0 && f.height > 0.0
+    }
+    assert WindowAction.Restore.frame(WINDOW, AREA) is .None
+}
+
+test "keeps what it does not change" {
+    assert placed(.Center).width == WINDOW.width && placed(.Center).height == WINDOW.height
+    assert placed(.MaximizeHeight) == rect(100.0, 33.0, 600.0, 949.0)
+    assert placed(.MaximizeWidth) == rect(0.0, 100.0, 1511.0, 400.0)
+}
+
+test "reasonable size has a limit" {
+    assert placed(.ReasonableSize) == rect(302.0, 223.0, 907.0, 569.0)
+    let large = WindowAction.ReasonableSize.frame(WINDOW, rect(0.0, 0.0, 3840.0, 2160.0)) ?? NOWHERE
+    assert large == rect(1408.0, 630.0, 1025.0, 900.0)
+}
+
+test "a window too big for its place stays in view" {
+    assert keep_inside(rect(1007.0, 33.0, 800.0, 949.0), AREA).max_x() == AREA.max_x()
+    let huge = keep_inside(rect(500.0, 500.0, 3000.0, 3000.0), AREA)
+    assert huge.x == AREA.x && huge.y == AREA.y
+}
+
+test "uses the screen with most of the window" {
+    let right = rect(1511.0, 0.0, 1920.0, 1080.0)
+    assert area_for(WINDOW, [AREA, right]) == Option.Some(AREA)
+    assert area_for(rect(1400.0, 100.0, 600.0, 400.0), [AREA, right]) == Option.Some(right)
+    assert area_for(rect(9100.0, 100.0, 600.0, 400.0), [AREA, right]) == Option.Some(AREA)
+    assert area_for(WINDOW, []) is .None
+}
+
+test "restore goes back to before the first shortcut" {
+    let history: Vec<Placed> = []
+    let left = placed(.LeftHalf)
+    record(mut history, 1, WINDOW, left)
+    record(mut history, 1, left, AREA)
+    assert original_of(history, 1, AREA) == Option.Some(WINDOW)
+    // Moved by hand since, so it starts over.
+    assert original_of(history, 1, left) is .None
+    record(mut history, 1, left, AREA)
+    assert original_of(history, 1, AREA) == Option.Some(left)
+    assert original_of(history, 2, AREA) is .None
+}
+
+priv fn resize_problem(resize: str) -> str { shortcut_problem("\"resize\": $resize") }
+
+test "resize shortcuts in the config" {
+    let good = Config.from_json(std.bytes.of_str(r#"{"shortcuts": {"resize": {"maximize": "none", "leftHalf": "ctrl+opt+left"}}, "workspaces": [{"name": "A", "icon": "globe", "apps": {}}]}"#))?
+    assert good.shortcuts.resize.len() == 2
+    assert good.shortcuts.resize[0].action == .LeftHalf && good.shortcuts.resize[0].shortcut.text == "ctrl+opt+left"
+    assert Config.from_json(std.bytes.of_str(good.to_json()))? == good
+    assert good.to_json().contains(r#""leftHalf" : "ctrl+opt+left""#)
+    assert resize_problem(r#"{"lefthalf": "ctrl+opt+left"}"#).contains("unknown action \"lefthalf\"")
+    assert resize_problem(r#"{"leftHalf": "ctrl+h"}"#).contains("used twice")
+    assert resize_problem(r#"{"leftHalf": "ctrl+opt+1", "rightHalf": "opt+ctrl+1"}"#).contains("used twice")
+    assert resize_problem(r#"{"leftHalf": "shift+a"}"#).contains("needs cmd, opt or ctrl")
+}
+
+test "a dropped workspace takes its new place" {
+    assert reordered(4, 0, 2) == [1, 2, 0, 3]
+    assert reordered(4, 3, 0) == [3, 0, 1, 2]
+    assert reordered(3, 1, 1) == [0, 1, 2]
+}
