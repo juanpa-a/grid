@@ -1,0 +1,341 @@
+/// Applies the workspace rules to the Mac: shows, hides and focuses apps.
+namespace grid
+
+priv const SETTLE_TIME: f64 = 0.25
+/// What was read this long ago, right before a switch, is still true.
+priv const FRESHNESS: f64 = 0.3
+/// How long the old workspace waits for the new one. The slide gives up a bit later.
+priv const HIDE_LIMIT: f64 = 0.12
+priv const FINDER: str = "com.apple.finder"
+
+/// What was on screen in a workspace when it was last seen, front to back. That includes the guests: if one
+/// was in front, it will be in front again.
+priv struct Seen { workspace: str, windows: Vec<Window>, apps: Vec<str>, at: f64 }
+
+/// The window that got the focus on arrival, and which request that was.
+@derive(Copy)
+priv struct Arrived { window: u32, pid: i32, turn: i64 }
+
+pub struct Switching {
+    last_seen: Vec<Seen> = []
+    /// Guests are the windows of apps without a workspace, which show in all of them. As of the last switch.
+    guests: Set<u32>
+    /// The app of the guest that got the focus on arrival, if any.
+    focused_guest: Option<i32> = Option.None
+    arrival: Option<Arrived> = Option.None
+    /// What each app was last asked to be. Apps answer a little later than a fast series of switches.
+    requested: Map<i32, Visibility>
+    /// The apps asked to hide that haven't answered. Any other app that hides did it by hand.
+    hiding: Map<str, f64>
+    last_switch: f64 = -1000.0
+    /// The settling to come gives the focus, and whether it already waited once.
+    is_focusing: bool = false
+    is_retry: bool = false
+    hide_limit: f64 = 0.0
+    known_windows: Vec<Window> = []
+    known_at: f64 = -1000.0
+}
+
+pub fn Switching.new() -> Switching { Switching { guests: Set.new(), requested: Map.new(), hiding: Map.new() } }
+
+priv fn app_ids(w: Workspace) -> Vec<str> { w.apps.map { a => a.id.clone() } }
+
+priv fn seen_in(g: Grid, workspace: str) -> Option<u64> { g.switching.last_seen.find_index { s => s.workspace == workspace } }
+
+/// Leaves the Mac as if this app had never been here.
+pub fn show_everything(mut g: Grid) needs { Mac, Cocoa, Camera } {
+    cancel(mut g, .Settle)
+    cancel(mut g, .Leave)
+    read_apps(mut g)
+    for r in g.apps.running {
+        if g.model.visibility(r.id) == Visibility.Hidden { let _ = Mac.unhide(r.app) }
+    }
+}
+
+/// With `destination`, goes there instead of staying: that is how an app you move takes you along.
+pub fn replace_workspaces(mut g: Grid, move workspaces: Vec<Workspace>, destination: Option<u64>) needs { Mac, Cocoa, Camera } {
+    if workspaces == g.model.workspaces { return }
+    check_apps(mut g)
+    let had_owner: Vec<bool> = g.apps.running.map { r => !(g.model.owner(r.id) is .None) }
+    let gone: Vec<str> = []
+    for w in g.model.workspaces {
+        if index_named(workspaces, w.name) is .None { gone.push(w.name.clone()) }
+    }
+    for name in gone { forget_workspace(mut g, name) }
+    g.switching.last_seen.retain { s => !(index_named(workspaces, s.workspace) is .None) }
+    g.model.replace(move workspaces)
+    // An app that belongs nowhere now shows everywhere, so it has to come out of hiding.
+    for i in 0..g.apps.running.len() {
+        if had_owner[i] && g.model.owner(g.apps.running[i].id) is .None { let _ = Mac.unhide(g.apps.running[i].app) }
+    }
+    let place = destination ?? g.model.active_index
+    if place != g.model.active_index { go(mut g, place, false) } else { settle(mut g, false, false) }
+    workspace_changed(mut g)
+}
+
+// Switching
+
+/// Reads now what a switch will need in a moment.
+pub fn read_ahead(mut g: Grid) needs { Mac, Cocoa, Camera } {
+    read_apps(mut g)
+    g.switching.known_windows = visible(mut g)
+    g.switching.known_at = now()
+}
+
+pub fn neighbor(mut g: Grid, direction: Direction) -> Option<u64> needs { Mac, Cocoa, Camera } {
+    check_apps(mut g)
+    g.model.neighbor(direction, g.store.config.columns, g.apps.open)
+}
+
+priv fn recent_windows(mut g: Grid) -> Vec<Window> needs { Mac, Cocoa, Camera } {
+    if now() - g.switching.known_at < FRESHNESS { return g.switching.known_windows.clone() }
+    visible(mut g)
+}
+
+/// Whether a picture of a workspace taken at `date` shows it as it will look on arrival. It has to be
+/// from when you left, and since then apps may have been closed or given to another workspace, and
+/// guests moved.
+pub fn is_faithful(mut g: Grid, index: u64, date: f64) -> bool needs { Mac, Cocoa, Camera } {
+    check_apps(mut g)
+    let .Some(i) = seen_in(g, g.model.workspaces[index].name) else { return false }
+    if date <= g.switching.last_seen[i].at - 0.6 || g.switching.last_seen[i].apps != app_ids(g.model.workspaces[index]) {
+        return false
+    }
+    for w in g.switching.last_seen[i].windows {
+        // A program that isn't a proper app has no ID.
+        if w.bundle.len() == 0 { continue }
+        let belongs = g.model.workspaces[index].has(w.bundle) || g.model.owner(w.bundle) is .None
+        if !belongs || !g.apps.open.contains_str(w.bundle) { return false }
+    }
+    let guests = recent_windows(mut g)
+    guests.retain { w => g.model.owner(w.bundle) is .None }
+    if g.switching.last_seen[i].windows.is_empty() { return guests.is_empty() }
+    let front = g.switching.last_seen[i].windows[0].clone()
+    if !(g.model.owner(front.bundle) is .None) { return true }
+    guests.any { w => w.id == front.id && w.frame == front.frame }
+}
+
+/// Whether the active workspace has something on screen, if it has anything to show, and the others nothing.
+pub fn is_uncovered(mut g: Grid) -> bool needs { Mac, Cocoa, Camera } {
+    let has_mine = false
+    for w in visible(mut g) {
+        match g.model.visibility(w.bundle) {
+            .Hidden => return false
+            .Shown => has_mine = true
+            .Untouched => ()
+        }
+    }
+    check_apps(mut g)
+    has_mine || !g.apps.running.any { r => g.model.visibility(r.id) == Visibility.Shown }
+}
+
+/// Apps take a moment to show and hide. This tells when the screen finally has the active workspace.
+pub fn has_arrived(mut g: Grid) -> bool needs { Mac, Cocoa, Camera } {
+    let windows = visible(mut g)
+    if g.switching.arrival is .Some(a) {
+        if !has_chosen(g, a.turn) {
+            // Another app in front would show for a moment, until the focus is put right.
+            if windows.is_empty() || windows[0].pid != a.pid || frontmost_pid() != Option.Some(a.pid) { return false }
+        }
+    }
+    if windows.any({ w => g.model.visibility(w.bundle) == Visibility.Hidden }) { return false }
+    let .Some(i) = seen_in(g, g.model.active().name) else { return true }
+    check_apps(mut g)
+    for w in g.switching.last_seen[i].windows {
+        let is_expected = g.apps.open.contains_str(w.bundle) && g.model.visibility(w.bundle) == Visibility.Shown
+        if is_expected && !windows.any({ v => v.bundle == w.bundle }) { return false }
+    }
+    true
+}
+
+/// Until then the screen can have a bit of two workspaces.
+pub fn is_settled(g: Grid) -> bool needs { Mac } { now() - g.switching.last_switch > SETTLE_TIME }
+
+/// With `is_focusing` off, the app that brought us here keeps the focus.
+pub fn go(mut g: Grid, index: u64, is_focusing: bool) needs { Mac, Cocoa, Camera } {
+    if index == g.model.active_index || index >= g.model.workspaces.len() { return }
+    // Halfway through another switch the screen still shows a bit of both.
+    if is_settled(g) { remember_screen(mut g) }
+    g.switching.known_at = -1000.0
+    g.switching.arrival = .None
+    g.model.activate(index)
+    g.switching.last_switch = now()
+
+    // The new workspace comes to the front before the old one hides. That way it looks instant,
+    // and macOS never has to pick another app to activate.
+    check_apps(mut g)
+    let members: Vec<i32> = []
+    for r in g.apps.running.clone() {
+        if g.model.visibility(r.id) != Visibility.Shown { continue }
+        members.push(r.pid)
+        request(mut g, .Shown, r)
+    }
+    if is_focusing { focus_front(mut g, members) }
+    cancel(mut g, .Leave)
+    if g.switching.arrival is .None {
+        hide_others(mut g)
+    } else {
+        g.switching.hide_limit = now() + HIDE_LIMIT
+        after(mut g, .Leave, 0.008)
+    }
+
+    workspace_changed(mut g)
+    settle_later(mut g, SETTLE_TIME, is_focusing, false)
+}
+
+priv fn remember_screen(mut g: Grid) needs { Mac, Cocoa, Camera } {
+    let front = frontmost_pid()
+    let windows = recent_windows(mut g)
+    let _ = bring_first(mut windows) { w => front == Option.Some(w.pid) }
+    g.switching.guests.clear()
+    for w in windows {
+        if g.model.owner(w.bundle) is .None { let _ = g.switching.guests.insert(w.id) }
+    }
+    windows.retain { w => g.model.visibility(w.bundle) != Visibility.Hidden }
+    let workspace = g.model.active().name.clone()
+    let apps = app_ids(g.model.active())
+    g.switching.last_seen.retain { s => s.workspace != workspace }
+    g.switching.last_seen.push(Seen { workspace, windows: move windows, apps, at: now() })
+    g.switching.requested.clear()
+}
+
+/// The app that gets the focus says it is active before its window is on screen. If the old workspace
+/// hides in between, macOS activates whichever app of the new one showed up first.
+pub fn leave(mut g: Grid) needs { Mac, Cocoa, Camera } {
+    let windows = visible(mut g)
+    let is_covered = match g.switching.arrival {
+        .Some(a) => !windows.is_empty() && windows[0].pid == a.pid
+        .None => windows.is_empty()
+    }
+    if is_covered || now() > g.switching.hide_limit { hide_others(mut g) } else { after(mut g, .Leave, 0.008) }
+}
+
+priv fn hide_others(mut g: Grid) needs { Mac, Cocoa, Camera } {
+    check_apps(mut g)
+    for r in g.apps.running.clone() {
+        if g.model.visibility(r.id) == Visibility.Hidden { request(mut g, .Hidden, r) }
+    }
+}
+
+priv fn focus_front(mut g: Grid, members: [i32]) needs { Mac, Cocoa, Camera } {
+    g.switching.focused_guest = .None
+    if seen_in(g, g.model.active().name) is .Some(i) {
+        for w in g.switching.last_seen[i].windows {
+            let is_member = !(members.find_index { m => m == w.pid } is .None)
+            if !is_member && !g.switching.guests.contains(w.id) { continue }
+            let id = w.id
+            let pid = w.pid
+            if !is_member { g.switching.focused_guest = .Some(pid) }
+            g.switching.arrival = .Some(Arrived { window: id, pid, turn: focus_window(g, id, pid) })
+            return
+        }
+    }
+    if members.len() > 0 { return focus_app(g, members[0]) }
+    if g.model.visibility(FINDER) != Visibility.Hidden {
+        if g.apps.running.find_index({ r => r.id == FINDER }) is .Some(i) { return focus_app(g, g.apps.running[i].pid) }
+    }
+    // Nothing to show here, and the app that is leaving shouldn't get what you type.
+    Cocoa.activate(Cocoa.app(Cocoa.app_class()), true)
+}
+
+priv fn settle_later(mut g: Grid, seconds: f64, is_focusing: bool, is_retry: bool) needs { Mac } {
+    g.switching.is_focusing = is_focusing
+    g.switching.is_retry = is_retry
+    after(mut g, .Settle, seconds)
+}
+
+/// Some apps are slow or stubborn, so the result is checked once things calm down.
+pub fn settle(mut g: Grid, is_focusing: bool, is_retry: bool) needs { Mac, Cocoa, Camera } {
+    g.switching.requested.clear()
+    check_apps(mut g)
+    for r in g.apps.running.clone() { request(mut g, g.model.visibility(r.id), r) }
+
+    let windows = visible(mut g)
+    let front = frontmost_pid()
+    if is_focusing {
+        if g.switching.arrival is .Some(a) {
+            if !has_chosen(g, a.turn) {
+                let pids: Vec<i32> = windows.map { w => w.pid }
+                match arrival_step(a.pid, front, pids, is_retry) {
+                    .Done => return
+                    .Focus => {
+                        // The same window, or else any other of that app.
+                        let found = windows.find_index { w => w.id == a.window }
+                        if found is .None { found = windows.find_index { w => w.pid == a.pid } }
+                        let .Some(i) = found else { return }
+                        let id = windows[i].id
+                        g.switching.arrival = .Some(Arrived { window: id, pid: a.pid, turn: focus_window(g, id, a.pid) })
+                        return
+                    }
+                    .Wait => return settle_later(mut g, 0.6, true, true)
+                    .GiveUp => ()
+                }
+            }
+        }
+    }
+    let guest = g.switching.focused_guest
+    let is_mine: Vec<bool> = windows.map { w => g.model.active().has(w.bundle) || guest == Option.Some(w.pid) }
+    let first: Option<u64> = .None
+    for i in 0..windows.len() {
+        if !is_mine[i] { continue }
+        if first is .None { first = .Some(i) }
+        if front == Option.Some(windows[i].pid) {
+            // Apps that reappear can cover the one in use.
+            if windows[0].pid != windows[i].pid { let _ = focus_window(g, windows[i].id, windows[i].pid) }
+            return
+        }
+    }
+    let .Some(i) = first else { return }
+    if !is_focusing { return }
+    // The focus went to an app without a window here. It may also be on its way to its own
+    // full screen space, so it gets a moment before the focus moves on.
+    if !is_retry && g.model.active().has(frontmost_bundle() ?? "") {
+        settle_later(mut g, 0.6, true, true)
+    } else {
+        let _ = focus_window(g, windows[i].id, windows[i].pid)
+    }
+}
+
+/// Whether the person picked a window after arriving, with Command-Tab or a click. Then that one keeps the focus.
+priv fn has_chosen(g: Grid, turn: i64) -> bool needs { Mac } {
+    // The left button, as the hardware reports it.
+    !is_latest(g.side, turn) || Mac.seconds_since(1, 1) < now() - g.switching.last_switch
+}
+
+priv fn request(mut g: Grid, wanted: Visibility, r: Running) needs { Mac } {
+    let current = g.switching.requested.lookup(r.pid)
+        ?? (if Mac.is_hidden(r.app) { Visibility.Hidden } else { Visibility.Shown })
+    if wanted == Visibility.Untouched || wanted == current { return }
+    g.switching.requested.insert(r.pid, wanted)
+    if wanted == Visibility.Shown {
+        let _ = Mac.unhide(r.app)
+    } else {
+        g.switching.hiding.insert(r.id.clone(), now())
+        let _ = Mac.hide(r.app)
+    }
+}
+
+// Following the person
+
+/// Opening an app from the Dock, a launcher or a notification takes you to its workspace.
+pub fn did_activate(mut g: Grid, app: str) needs { Mac, Cocoa, Camera } {
+    g.model.did_unhide(app)
+    if !is_settled(g) { return }
+    if g.model.owner(app) is .Some(owner) { if owner != g.model.active_index { go(mut g, owner, false) } }
+}
+
+pub fn did_hide(mut g: Grid, app: str) needs { Mac, Cocoa, Camera } {
+    let was_asked = match g.switching.hiding.remove(app) { .Some(at) => at > now() - 5.0, .None => false }
+    if !was_asked { return g.model.did_hide(app) }
+    // A slow app can hide after you are already back.
+    if g.model.visibility(app) != Visibility.Shown { return }
+    check_apps(mut g)
+    let had_focus = false
+    for r in g.apps.running {
+        if r.id != app { continue }
+        let _ = Mac.unhide(r.app)
+        if g.switching.arrival is .Some(a) { if a.pid == r.pid { had_focus = true } }
+    }
+    // By hiding it gave the focus away.
+    if had_focus { settle_later(mut g, SETTLE_TIME, true, false) }
+}

@@ -1,0 +1,65 @@
+namespace grid
+
+/// Which modifier keys are down, as bits.
+pub const COMMAND: u32 = 1
+pub const OPTION: u32 = 2
+pub const CONTROL: u32 = 4
+pub const SHIFT: u32 = 8
+
+/// A key combination written as text, such as "ctrl+l" or "f1".
+@derive(Eq, Show)
+pub struct Shortcut { text: str, key: i64, modifiers: u32 }
+
+/// Key codes name positions on the keyboard, not letters. These are the ones of a QWERTY layout.
+priv fn key_code(name: str) -> Option<i64> {
+    let code: i64 = match name {
+        "none" => -1,
+        "a" => 0, "s" => 1, "d" => 2, "f" => 3, "h" => 4, "g" => 5, "z" => 6, "x" => 7, "c" => 8, "v" => 9,
+        "b" => 11, "q" => 12, "w" => 13, "e" => 14, "r" => 15, "y" => 16, "t" => 17, "o" => 31, "u" => 32,
+        "i" => 34, "p" => 35, "l" => 37, "j" => 38, "k" => 40, "n" => 45, "m" => 46,
+        "1" => 18, "2" => 19, "3" => 20, "4" => 21, "5" => 23, "6" => 22, "7" => 26, "8" => 28, "9" => 25, "0" => 29,
+        "tab" => 48, "space" => 49, "return" => 36, "escape" => 53, "delete" => 51, "`" => 50, "-" => 27, "=" => 24,
+        "[" => 33, "]" => 30, "\\" => 42, ";" => 41, "'" => 39, "," => 43, "." => 47, "/" => 44,
+        "left" => 123, "right" => 124, "down" => 125, "up" => 126,
+        "f1" => 122, "f2" => 120, "f3" => 99, "f4" => 118, "f5" => 96, "f6" => 97, "f7" => 98, "f8" => 100,
+        "f9" => 101, "f10" => 109, "f11" => 103, "f12" => 111,
+        _ => return .None,
+    }
+    .Some(code)
+}
+
+pub fn Shortcut.parse(text: str) -> Option<Shortcut> {
+    let lower = std.text.lower(text)
+    // Empty parts don't count, so "ctrl++l" still works.
+    let parts: Vec<str> = []
+    for part in std.text.split(lower, "+") {
+        if part.len() > 0 { parts.push(std.text.trim_view(part).to_owned()) }
+    }
+    let .Some(last) = parts.try_pop() else { return .None }
+    let .Some(key) = key_code(last) else { return .None }
+    let modifiers: u32 = 0
+    for part in parts {
+        modifiers = modifiers | (match part {
+            "cmd" | "command" => COMMAND,
+            "opt" | "option" | "alt" => OPTION,
+            "ctrl" | "control" => CONTROL,
+            "shift" => SHIFT,
+            _ => return .None,
+        })
+    }
+    .Some(Shortcut { text: text.clone(), key, modifiers })
+}
+
+/// Written as "none".
+pub fn Shortcut.is_off(s: Shortcut) -> bool { s.key < 0 }
+
+pub fn Shortcut.same_keys(a: Shortcut, b: Shortcut) -> bool { a.key == b.key && a.modifiers == b.modifiers }
+
+/// Whether it can work everywhere without taking a key that people type with.
+pub fn Shortcut.is_safe(s: Shortcut) -> bool {
+    if (s.modifiers & (COMMAND | OPTION | CONTROL)) != 0 { return true }
+    for n in 1..=12 {
+        if key_code("f$n") == Option.Some(s.key) { return true }
+    }
+    false
+}

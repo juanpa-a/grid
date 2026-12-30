@@ -1,0 +1,169 @@
+/// Brings one window forward, which takes calls that Apple keeps private.
+namespace grid
+
+/// Private calls that every window switcher relies on, looked up when Grid opens. If Apple removes one,
+/// focusing falls back to public API.
+@repr(C) @derive(Copy)
+pub struct SkyLight { get_psn: u64, set_front: u64, post_record: u64, window_of: u64 }
+
+pub fn SkyLight.load() -> SkyLight needs { Mac } {
+    let library = Mac.dlopen(c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", 1)
+    SkyLight {
+        get_psn: symbol(library, c"GetProcessForPID"),
+        set_front: symbol(library, c"_SLPSSetFrontProcessWithOptions"),
+        post_record: symbol(library, c"SLPSPostEventRecordTo"),
+        window_of: symbol(library, c"_AXUIElementGetWindow"),
+    }
+}
+
+priv fn symbol(library: u64, name: std.ffi.CStr) -> u64 needs { Mac } {
+    let found = if library == 0 { 0 } else { Mac.dlsym(library, name) }
+    // Or anywhere in what is already loaded.
+    if found == 0 { Mac.dlsym(0xFFFF_FFFF_FFFF_FFFE, name) } else { found }
+}
+
+@derive(Copy)
+pub struct Raise { window: u32, pid: i32, turn: i64 }
+
+/// Brings forward only this window, leaving the app's other windows where they are.
+/// The number it returns tells later whether this was the last request.
+pub fn focus_window(g: Grid, window: u32, pid: i32) -> i64 needs { Mac } {
+    let s = take_side(g.side)
+    s.turn += 1
+    let turn = s.turn
+    let sky = s.sky
+    put_side(g.side, move s)
+    bring_to_front(sky, pid, .Some(window))
+    // Apps can take a while to answer. Raising a window late could even bring back a hidden app.
+    let s = take_side(g.side)
+    s.raises.push(Raise { window, pid, turn })
+    put_side(g.side, move s)
+    Mac.run(Mac.queue(0x21, 0), g.side, Mac.on_raise())
+    turn
+}
+
+/// Brings forward an app with all its windows.
+pub fn focus_app(g: Grid, pid: i32) needs { Mac } {
+    let s = take_side(g.side)
+    s.turn += 1
+    let sky = s.sky
+    put_side(g.side, move s)
+    bring_to_front(sky, pid, .None)
+}
+
+pub fn is_latest(side: u64, turn: i64) -> bool {
+    let s = take_side(side)
+    let latest = s.turn
+    put_side(side, move s)
+    latest == turn
+}
+
+priv fn bring_to_front(sky: SkyLight, pid: i32, window: Option<u32>) needs { Mac } {
+    if Mac.private_front(sky, pid, window ?? 0) { return }
+    let .Some(app) = Mac.app(Mac.app_class(), pid) else { return }
+    let _ = Mac.activate(app, if window is .None { 1 } else { 0 })
+}
+
+priv const ALL_WINDOWS: u32 = 0x100
+priv const USER_GENERATED: u32 = 0x200
+
+/// A function that calls an address has to be a door of its own, so the rest reaches it as if it were C.
+/// Window 0 means the whole app.
+@export("grid_private_front")
+pub fn private_front(sky: SkyLight, pid: i32, window: u32) -> bool {
+    provide { std.Unsafe } { provide { Private } { set_front(sky, pid, window) } }
+}
+
+/// The window behind an element of Accessibility, or 0.
+@export("grid_private_id")
+pub fn private_id(sky: SkyLight, element: Ref) -> u32 {
+    let id: u32 = 0
+    provide { std.Unsafe } {
+        provide { Private } { if Private.window_of(sky.window_of, element, mut id) == 0 { id } else { 0 } }
+    }
+}
+
+priv fn set_front(sky: SkyLight, pid: i32, window: u32) -> bool needs { Private } {
+    if sky.get_psn == 0 || sky.set_front == 0 || sky.post_record == 0 { return false }
+    let psn: u64 = 0
+    if Private.get_psn(sky.get_psn, pid, mut psn) != 0 { return false }
+    if window == 0 { return Private.set_front(sky.set_front, mut psn, 0, ALL_WINDOWS | USER_GENERATED) == 0 }
+    if Private.set_front(sky.set_front, mut psn, window, USER_GENERATED) != 0 { return false }
+
+    // A click sent straight to the app, too far away to touch anything, makes the window key.
+    // The layout of the event comes from yabai (see THIRD-PARTY.md).
+    let event: Vec<u8> = std.Vec.zeroed_u8(0x100)
+    event[0x04] = 0xF8 // length
+    event[0x3A] = 0x10
+    let away: f64 = -1_000_000.0
+    let far = away.to_bits()
+    for at in [0x10u64, 0x18, 0x20, 0x28] { event.put_u64_le(at, far) } // the location, on screen and in the window
+    event.put_u32_le(0x3C, window)
+    event[0x08] = 1 // mouse down
+    let _ = Private.post_record(sky.post_record, mut psn, mut event)
+    event[0x08] = 2 // mouse up
+    let _ = Private.post_record(sky.post_record, mut psn, mut event)
+    true
+}
+
+/// The windows that Accessibility knows of an app, or nothing if it doesn't answer. Let go of `list` at the end.
+priv struct AxWindows { list: Ref, ids: Vec<(u32, Ref)> }
+
+priv fn ax_windows(sky: SkyLight, pid: i32) -> Option<AxWindows> needs { Mac } {
+    if sky.window_of == 0 { return .None }
+    let app = Mac.ax_app(pid)
+    defer Mac.release(app)
+    let _ = Mac.ax_timeout(app, 0.25)
+    let .Some(name) = cf("AXWindows") else { return .None }
+    defer Mac.release(name)
+    let raw: u64 = 0
+    if Mac.ax_copy(app, name, mut raw) != 0 || raw == 0 { return .None }
+    let list = Ref { raw }
+    let ids: Vec<(u32, Ref)> = []
+    for i in 0..Mac.count(list) {
+        let .Some(element) = Mac.item(list, i) else { continue }
+        let id = Mac.private_id(sky, element)
+        if id != 0 { ids.push((id, element)) }
+    }
+    .Some(AxWindows { list, ids: move ids })
+}
+
+/// On a background queue.
+@c_fn("grid_raise")
+pub fn raise_next(side: u64) needs { Mac } {
+    let s = take_side(side)
+    let next = s.raises.try_remove(0)
+    let sky = s.sky
+    put_side(side, move s)
+    let .Some(r) = next else { return }
+    let .Some(windows) = ax_windows(sky, r.pid) else { return }
+    defer Mac.release(windows.list)
+    let .Some(i) = windows.ids.find_index { w => w.0 == r.window } else { return }
+    if !is_latest(side, r.turn) { return }
+    let .Some(action) = cf("AXRaise") else { return }
+    let _ = Mac.ax_perform(windows.ids[i].1, action)
+    Mac.release(action)
+}
+
+/// On a background queue.
+@c_fn("grid_find_ghosts")
+pub fn hunt_ghosts(side: u64) needs { Mac } {
+    let s = take_side(side)
+    let next: Option<GhostHunt> = match s.ghosts.find_index({ h => !h.is_done }) { .Some(i) => s.ghosts.try_remove(i), .None => .None }
+    let sky = s.sky
+    let main = s.main
+    put_side(side, move s)
+    let .Some(hunt) = next else { return }
+    for app in hunt.apps {
+        let .Some(real) = ax_windows(sky, app.0) else { continue }
+        if !real.ids.is_empty() {
+            for id in app.1 { if !real.ids.any({ w => w.0 == id }) { hunt.ghosts.push(id) } }
+        }
+        Mac.release(real.list)
+    }
+    hunt.is_done = true
+    let s = take_side(side)
+    s.ghosts.push(move hunt)
+    put_side(side, move s)
+    Mac.run(Mac.main_queue(), main, Mac.on_drain())
+}

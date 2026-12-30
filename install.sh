@@ -1,18 +1,24 @@
 #!/bin/bash
-# Builds Grid, installs it in ~/Applications and opens it. Same as ⌘ R in Xcode.
+# Builds Grid, installs it in ~/Applications and opens it.
 set -euo pipefail
 cd "$(dirname "$0")"
+./build.sh
 
-if [ "$(sw_vers -productVersion | cut -d. -f1)" -lt 26 ]; then
-  echo "Grid needs macOS 26 or later." >&2
+built="build/Grid.app"
+folder="$HOME/Applications"
+app="$folder/Grid.app"
+id_of() { /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$1/Contents/Info.plist" 2>/dev/null || true; }
+# Another app can have the same name. Only replace our own.
+if [ -e "$app" ] && [ "$(id_of "$app")" != "$(id_of "$built")" ]; then
+  echo "$app is a different app ($(id_of "$app")). Quit it and move it away, then try again." >&2
   exit 1
 fi
-if [ "$(xcodebuild -version 2>/dev/null | sed -n 's/^Xcode \([0-9]*\).*/\1/p')0" -lt 260 ]; then
-  echo "Grid needs Xcode 26 or later. If it is installed, open it once and run:" >&2
-  echo "  sudo xcode-select -s /Applications/Xcode.app" >&2
-  exit 1
-fi
-
-xcodebuild -project Grid.xcodeproj -scheme Grid -configuration Release \
-  -destination "platform=macOS,arch=$(uname -m)" -quiet build
+mkdir -p "$folder"
+staging="$(mktemp -d "$folder/.grid.XXXXXX")"
+trap 'rm -rf "$staging"' EXIT
+ditto "$built" "$staging/Grid.app"
+rm -rf "$app"
+mv "$staging/Grid.app" "$app"
+# With -n it opens even if one is already running, and the new one quits the old one.
+open -n "$app"
 echo "Grid is installed in ~/Applications and running."

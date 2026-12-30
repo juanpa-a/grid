@@ -1,0 +1,302 @@
+namespace grid
+
+/// Everything that can be changed without recompiling. Lives in `~/.config/grid/config.json`.
+@derive(Eq, Show)
+pub struct Config {
+    workspaces: Vec<Workspace>
+    /// Workspaces per row. 0 leaves them all in a line.
+    columns: i64 = 3
+    shortcuts: Shortcuts
+    /// Fingers of the swipe that changes workspace. It starts at 0, which is off, because macOS uses three
+    /// fingers for its own Spaces.
+    swipe_fingers: i64 = 0
+}
+
+@derive(Eq, Show)
+pub struct Shortcuts {
+    windows: Shortcut
+    left: Shortcut
+    down: Shortcut
+    up: Shortcut
+    right: Shortcut
+    overview: Vec<Shortcut>
+    /// Off until they are chosen: any default would take keys that other apps use.
+    resize: Vec<ResizeShortcut> = []
+}
+
+@derive(Eq, Show)
+pub struct ResizeShortcut { action: WindowAction, shortcut: Shortcut }
+
+/// What is wrong with the file, in one line for the menu and in the words of whoever has to fix it.
+@derive(Eq, Show)
+pub struct Problem { text: str }
+
+priv fn known(text: str) -> Shortcut {
+    Shortcut.parse(text) ?? Shortcut { text: "none", key: -1, modifiers: 0 }
+}
+
+pub fn Shortcuts.defaults() -> Shortcuts {
+    Shortcuts {
+        windows: known("cmd+tab"), left: known("ctrl+h"), down: known("ctrl+j"), up: known("ctrl+k"),
+        right: known("ctrl+l"), overview: [known("ctrl+;"), known("f1")],
+    }
+}
+
+pub fn Shortcuts.of(s: Shortcuts, direction: Direction) -> view Shortcut {
+    match direction { .Left => s.left, .Right => s.right, .Up => s.up, .Down => s.down }
+}
+
+pub fn Config.new(move workspaces: Vec<Workspace>) -> Config {
+    Config { workspaces: move workspaces, shortcuts: Shortcuts.defaults() }
+}
+
+// Reading
+
+/// `path` is where in the file this is, already written for a person.
+priv fn wrong(path: str, reason: str) -> Problem {
+    Problem { text: if path.len() == 0 { reason.clone() } else { "$path: $reason" } }
+}
+
+priv fn wrong_type(path: str) -> Problem { wrong(path, "wrong type of value") }
+
+/// What is there, unless it is missing or null.
+priv fn present(object: std.json.Value, key: str) -> Option<view std.json.Value> {
+    let .Some(v) = object.get_view(key) else { return .None }
+    if v.is_null() { .None } else { .Some(v) }
+}
+
+priv fn text_at(object: std.json.Value, key: str, path: str) -> str fails { Problem } {
+    let .Some(v) = object.get_view(key) else { fail wrong(path, "missing \"$key\"") }
+    let .Some(s) = v.as_str() else { fail wrong_type("$path → $key") }
+    s
+}
+
+priv fn int_at(object: std.json.Value, key: str, fallback: i64) -> i64 fails { Problem } {
+    let .Some(v) = present(object, key) else { return fallback }
+    let .Some(n) = v.as_i64() else { fail wrong_type(key) }
+    n
+}
+
+priv fn read_shortcut(v: std.json.Value, path: str) -> Shortcut fails { Problem } {
+    let .Some(text) = v.as_str() else { fail wrong_type(path) }
+    let .Some(s) = Shortcut.parse(text) else { fail wrong(path, "unknown shortcut \"$text\"") }
+    s
+}
+
+priv fn shortcut_at(object: std.json.Value, key: str, move fallback: Shortcut) -> Shortcut fails { Problem } {
+    let .Some(v) = present(object, key) else { return fallback }
+    read_shortcut(v, "shortcuts → $key")?
+}
+
+priv fn read_workspace(v: std.json.Value, number: u64) -> Workspace fails { Problem } {
+    let path = "workspaces → $number"
+    if !v.is_object() { fail wrong_type(path) }
+    let w = Workspace { name: text_at(v, "name", path)?, icon: text_at(v, "icon", path)? }
+    let .Some(apps) = v.get_view("apps") else { fail wrong(path, "missing \"apps\"") }
+    match apps {
+        std.json.Value.Object { keys, values } => {
+            for i in 0..keys.len() {
+                let id = keys[i].clone()
+                let .Some(name) = values[i].as_str() else { fail wrong_type("$path → apps → $id") }
+                w.put(id, name)
+            }
+        }
+        _ => fail wrong_type("$path → apps")
+    }
+    w
+}
+
+priv fn read_shortcuts(v: std.json.Value) -> Shortcuts fails { Problem } {
+    if !v.is_object() { fail wrong_type("shortcuts") }
+    let usual = Shortcuts.defaults()
+    let s = Shortcuts {
+        windows: shortcut_at(v, "windows", usual.windows.clone())?,
+        left: shortcut_at(v, "left", usual.left.clone())?,
+        down: shortcut_at(v, "down", usual.down.clone())?,
+        up: shortcut_at(v, "up", usual.up.clone())?,
+        right: shortcut_at(v, "right", usual.right.clone())?,
+        overview: usual.overview.clone(),
+    }
+    if present(v, "overview") is .Some(list) {
+        if !list.is_array() { fail wrong_type("shortcuts → overview") }
+        s.overview = []
+        for i in 0..list.len() {
+            let .Some(item) = list.at_view(i) else { break }
+            s.overview.push(read_shortcut(item, "shortcuts → overview → ${i + 1}")?)
+        }
+    }
+    if present(v, "resize") is .Some(actions) {
+        match actions {
+            std.json.Value.Object { keys, values } => {
+                // In the order of the names, whatever the file has.
+                for i in 0..keys.len() {
+                    if WindowAction.parse(keys[i]) is .None { fail wrong("shortcuts → resize", "unknown action \"${keys[i]}\"") }
+                }
+                for a in WINDOW_ACTIONS {
+                    let at: Option<u64> = .None
+                    for i in 0..keys.len() { if keys[i] == a.0 { at = .Some(i) } }
+                    let .Some(i) = at else { continue }
+                    s.resize.push(ResizeShortcut { action: a.1, shortcut: read_shortcut(values[i], "shortcuts → resize → ${a.0}")? })
+                }
+            }
+            _ => fail wrong_type("shortcuts → resize")
+        }
+    }
+    s.check()?
+    s
+}
+
+priv fn Shortcuts.check(s: Shortcuts) fails { Problem } {
+    if !s.windows.is_off() {
+        // Letting go of the modifier is what chooses the window, and shift is what goes backward.
+        if (s.windows.modifiers & (COMMAND | OPTION | CONTROL)) == 0 {
+            fail wrong("shortcuts → windows", "needs cmd, opt or ctrl")
+        }
+        if (s.windows.modifiers & SHIFT) != 0 {
+            fail wrong("shortcuts → windows", "can't use shift, which goes backward")
+        }
+    }
+    let taken: Vec<Shortcut> = [s.windows.clone()]
+    check_one(mut taken, "left", s.left)?
+    check_one(mut taken, "down", s.down)?
+    check_one(mut taken, "up", s.up)?
+    check_one(mut taken, "right", s.right)?
+    for other in s.overview { check_one(mut taken, "overview", other)? }
+    for r in s.resize { check_one(mut taken, "resize", r.shortcut)? }
+}
+
+priv fn check_one(mut taken: Vec<Shortcut>, key: str, s: Shortcut) fails { Problem } {
+    if s.is_off() { return }
+    // Otherwise that key could never be typed again, not even to fix the file.
+    if !s.is_safe() { fail wrong("shortcuts → $key", "\"${s.text}\" needs cmd, opt or ctrl") }
+    if taken.any({ t => t.same_keys(s) }) { fail wrong("shortcuts → $key", "\"${s.text}\" is used twice") }
+    taken.push(s.clone())
+}
+
+pub fn Config.from_json(bytes: [u8]) -> Config fails { Problem } {
+    let root = try { std.json.Value.parse_bytes(bytes)? } catch {
+        std.json.Bad { .. } => fail Problem { text: "the JSON is not valid" },
+    }
+    if !root.is_object() { fail wrong_type("") }
+    let .Some(list) = root.get_view("workspaces") else { fail wrong("", "missing \"workspaces\"") }
+    if !list.is_array() { fail wrong_type("workspaces") }
+    let config = Config.new([])
+    for i in 0..list.len() {
+        let .Some(item) = list.at_view(i) else { break }
+        config.workspaces.push(read_workspace(item, i + 1)?)
+    }
+    config.columns = int_at(root, "columns", config.columns)?
+    if present(root, "shortcuts") is .Some(s) { config.shortcuts = read_shortcuts(s)? }
+    config.swipe_fingers = int_at(root, "swipeFingers", config.swipe_fingers)?
+    if config.workspaces.is_empty() { fail wrong("workspaces", "at least one workspace is required") }
+    let names: Set<str> = Set.new()
+    for w in config.workspaces {
+        if !names.insert(w.name.clone()) { fail wrong("workspaces", "two workspaces have the same name") }
+    }
+    config
+}
+
+// Writing
+
+priv fn quoted(text: str) -> str {
+    let out: Vec<u8> = []
+    out.push(34)
+    for b in std.bytes.of_str(text) {
+        match b {
+            34 => out.push_str("\\\""),
+            92 => out.push_str("\\\\"),
+            10 => out.push_str("\\n"),
+            13 => out.push_str("\\r"),
+            9 => out.push_str("\\t"),
+            _ => if b < 32 {
+                out.push_str("\\u")
+                out.push_hex(b.to_u64(), 4, std.enc.Case.Lower)
+            } else { out.push(b) }
+        }
+    }
+    out.push(34)
+    out.into_str() ?? "\"\""
+}
+
+/// One item per line. An empty list keeps a blank line, as Apple's own encoder does.
+priv fn block(open: str, items: [str], close: str, depth: u64) -> str {
+    let pad = "  ".repeat(depth)
+    let out = open.clone()
+    out.push("\n")
+    for i in 0..items.len() {
+        if i > 0 { out.push(",\n") }
+        out.push("$pad  ${items[i]}")
+    }
+    out.push("\n$pad$close")
+    out
+}
+
+pub fn Config.to_json(c: Config) -> str {
+    let s = c.shortcuts
+    let overview: Vec<str> = []
+    for o in s.overview { overview.push(quoted(o.text)) }
+    let resize: Vec<str> = []
+    for r in s.resize {
+        for a in WINDOW_ACTIONS { if a.1 == r.action { resize.push("${quoted(a.0)} : ${quoted(r.shortcut.text)}") } }
+    }
+    let shortcuts: Vec<str> = [
+        "\"down\" : ${quoted(s.down.text)}", "\"left\" : ${quoted(s.left.text)}",
+        "\"overview\" : ${block("[", overview, "]", 2)}", "\"resize\" : ${block("{", resize, "}", 2)}", "\"right\" : ${quoted(s.right.text)}",
+        "\"up\" : ${quoted(s.up.text)}", "\"windows\" : ${quoted(s.windows.text)}",
+    ]
+    let workspaces: Vec<str> = []
+    for w in c.workspaces {
+        let apps: Vec<str> = []
+        for a in w.apps { apps.push("${quoted(a.id)} : ${quoted(a.name)}") }
+        workspaces.push(block("{", [
+            "\"apps\" : ${block("{", apps, "}", 3)}", "\"icon\" : ${quoted(w.icon)}", "\"name\" : ${quoted(w.name)}",
+        ], "}", 2))
+    }
+    block("{", [
+        "\"columns\" : ${c.columns}", "\"shortcuts\" : ${block("{", shortcuts, "}", 1)}",
+        "\"swipeFingers\" : ${c.swipe_fingers}", "\"workspaces\" : ${block("[", workspaces, "]", 1)}",
+    ], "}", 0)
+}
+
+// Editing
+
+/// Moves an app to one workspace, or to none so it shows everywhere.
+pub fn Config.assign(mut c: Config, app: str, name: str, index: Option<u64>) {
+    for w in mut c.workspaces { w.remove(app) }
+    if index is .Some(i) { if i < c.workspaces.len() { c.workspaces[i].put(app, name) } }
+}
+
+/// An empty one, at the end.
+pub fn Config.add_workspace(mut c: Config) {
+    let name = free_name(c, "New Workspace", .None)
+    c.workspaces.push(Workspace { name })
+}
+
+pub fn Config.rename_workspace(mut c: Config, index: u64, name: str) {
+    if index >= c.workspaces.len() { return }
+    let free = free_name(c, name, .Some(index))
+    c.workspaces[index].name = move free
+}
+
+pub fn Config.move_workspace(mut c: Config, index: u64, destination: u64) {
+    if index >= c.workspaces.len() || destination >= c.workspaces.len() { return }
+    let .Some(w) = c.workspaces.try_remove(index) else { return }
+    let _ = c.workspaces.insert(destination, move w) ?? ()
+}
+
+/// Its apps end up without a workspace, so they show everywhere. The last one can't be removed.
+pub fn Config.remove_workspace(mut c: Config, index: u64) {
+    if c.workspaces.len() > 1 { let _ = c.workspaces.try_remove(index) }
+}
+
+/// Workspaces are told apart by name, so no two can share it.
+priv fn free_name(c: Config, name: str, except: Option<u64>) -> str {
+    let free = name.clone()
+    let number: u64 = 2
+    while index_named(c.workspaces, free) is .Some(taken) {
+        if except == Option.Some(taken) { break }
+        free = "$name $number"
+        number += 1
+    }
+    free
+}

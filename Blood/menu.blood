@@ -1,0 +1,187 @@
+/// The menu bar icon, which shows the workspace you are in and holds what has no shortcut, and what a right click
+/// on a workspace offers.
+namespace grid
+
+/// What an item of a menu does. The item carries its number in the list.
+@derive(Eq)
+pub enum Choice {
+    Go { index: u64 }
+    Assign { app: str, name: str, index: Option<u64> }
+    AllowAccessibility
+    AllowRecording
+    EditFile
+    OpenAtLogin
+    Quit
+    Rename { index: u64 }
+    Icon { index: u64, symbol: str }
+    Remove { index: u64 }
+}
+
+pub struct Menus {
+    item: Ref
+    /// Hears about the menus, and about everything else that macOS says.
+    listener: Ref
+    choices: Vec<Choice> = []
+    /// Waiting to be shown when nothing is halfway, because it keeps the main thread until it closes.
+    pending: Option<(u64, Point)> = Option.None
+}
+
+pub fn Menus.new(listener: Ref) -> Menus needs { Mac, Cocoa } {
+    // Square.
+    let item = Cocoa.retain(Cocoa.status_item(Cocoa.bar(Cocoa.bar_class()), -2.0))
+    let menu = Cocoa.new(Cocoa.menu_class())
+    Cocoa.set_delegate(menu, listener)
+    Cocoa.set_menu(item, menu)
+    Menus { item, listener }
+}
+
+pub fn symbol_image(name: str, label: Option<str>) -> Option<Ref> needs { Mac, Cocoa } {
+    if name.len() == 0 { return .None }
+    Cocoa.symbol(Cocoa.image_class(), ns(name), match label { .Some(l) => .Some(ns(l)), .None => .None })
+}
+
+/// The workspace on screen.
+pub fn show_in_menu_bar(g: Grid) needs { Mac, Cocoa } {
+    let .Some(button) = Cocoa.button(g.menus.item) else { return }
+    let w = g.model.active()
+    let image = symbol_image(w.icon, .Some(w.name.clone()))
+    if image is .None { image = symbol_image("rectangle.on.rectangle", .Some(w.name.clone())) }
+    Cocoa.set_image(button, image)
+}
+
+priv fn make_item(title: str) -> Ref needs { Mac, Cocoa } {
+    Cocoa.autorelease(Cocoa.item_init(Cocoa.alloc(Cocoa.item_class()), ns(title), .None, ns("")))
+}
+
+/// An item that does something.
+priv fn add_choice(mut g: Grid, menu: Ref, title: str, icon: str, is_on: bool, move choice: Choice) -> Ref needs { Mac, Cocoa } {
+    let item = Cocoa.autorelease(Cocoa.item_init(
+        Cocoa.alloc(Cocoa.item_class()), ns(title), .Some(Cocoa.selector(c"choose:")), ns(""),
+    ))
+    Cocoa.set_target(item, g.menus.listener)
+    Cocoa.set_tag(item, g.menus.choices.len().to_i64())
+    Cocoa.set_state(item, if is_on { 1 } else { 0 })
+    if symbol_image(icon, .None) is .Some(i) { Cocoa.set_image(item, .Some(i)) }
+    Cocoa.add_item(menu, item)
+    g.menus.choices.push(move choice)
+    item
+}
+
+priv fn add_line(menu: Ref) needs { Cocoa } { Cocoa.add_item(menu, Cocoa.separator(Cocoa.item_class())) }
+
+pub fn fill_status_menu(mut g: Grid, menu: Ref) needs { Mac, Cocoa } {
+    Cocoa.clear_menu(menu)
+    g.menus.choices.clear()
+    if g.store.problem is .Some(p) { Cocoa.add_item(menu, make_item("Error in config.json: $p")) }
+    if !g.is_listening { let _ = add_choice(mut g, menu, "Allow Accessibility Access…", "", false, .AllowAccessibility) }
+    if !Cocoa.can_capture() { let _ = add_choice(mut g, menu, "Allow Screen Recording…", "", false, .AllowRecording) }
+    if Cocoa.item_count(menu) > 0 { add_line(menu) }
+
+    let workspaces = g.store.config.workspaces.clone()
+    for i in 0..workspaces.len() {
+        let _ = add_choice(mut g, menu, workspaces[i].name, workspaces[i].icon, i == g.model.active_index, .Go { index: i })
+    }
+    let front = Mac.frontmost(Mac.workspace(Mac.workspace_class()))
+    if !g.store.is_broken { if front is .Some(app) {
+        let id = text_of(Mac.bundle(app))
+        let name = text_of(Mac.name(app))
+        if id.len() > 0 && name.len() > 0 && Mac.pid(app) != Mac.this_process() {
+            add_line(menu)
+            let item = make_item("Move $name to")
+            Cocoa.set_submenu(item, destinations(mut g, id, name, workspaces))
+            Cocoa.add_item(menu, item)
+        }
+    } }
+
+    add_line(menu)
+    let _ = add_choice(mut g, menu, "Edit Workspaces and Shortcuts…", "", false, .EditFile)
+    let is_on = Cocoa.login_status(Cocoa.login(Cocoa.login_class())) == 1
+    let _ = add_choice(mut g, menu, "Open at Login", "", is_on, .OpenAtLogin)
+    let _ = add_choice(mut g, menu, "Quit Grid", "", false, .Quit)
+}
+
+priv fn destinations(mut g: Grid, app: str, name: str, workspaces: [Workspace]) -> Ref needs { Mac, Cocoa } {
+    let menu = Cocoa.autorelease(Cocoa.new(Cocoa.menu_class()))
+    let owner = g.model.owner(app)
+    for i in 0..workspaces.len() {
+        let choice = Choice.Assign { app: app.clone(), name: name.clone(), index: .Some(i) }
+        let _ = add_choice(mut g, menu, workspaces[i].name, workspaces[i].icon, owner == Option.Some(i), move choice)
+    }
+    add_line(menu)
+    let _ = add_choice(mut g, menu, "All Workspaces", "", owner is .None, .Assign { app: app.clone(), name: name.clone(), index: .None })
+    menu
+}
+
+/// Any other SF Symbol works too, written in `config.json`.
+priv const SYMBOLS: [(str, str); 26] = [
+    ("globe", "Web"), ("message", "Messages"), ("envelope", "Mail"), ("calendar", "Calendar"),
+    ("apple.terminal", "Terminal"), ("chevron.left.forwardslash.chevron.right", "Code"),
+    ("hammer", "Tools"), ("wand.and.sparkles", "Magic"), ("brain", "AI"),
+    ("paintbrush", "Design"), ("photo", "Photos"), ("video", "Video"), ("music.note", "Music"),
+    ("gamecontroller", "Games"), ("skateboard", "Skateboard"), ("book", "Reading"),
+    ("doc.text", "Documents"), ("chart.bar", "Data"), ("folder", "Files"), ("briefcase", "Work"),
+    ("house", "Home"), ("cart", "Shopping"), ("star", "Star"), ("bolt", "Bolt"), ("moon", "Moon"),
+    ("square.grid.2x2", "Grid"),
+]
+
+pub fn ask_menu(mut g: Grid, index: u64, at: Point) needs { Mac, Cocoa, Camera } {
+    if g.store.is_broken || index >= g.store.config.workspaces.len() { return }
+    point_at(mut g, index)
+    remove_hotkeys(mut g, true)
+    g.menus.pending = .Some((index, at))
+}
+
+/// The menu that is waiting and where it goes, ready to show.
+pub fn take_menu(mut g: Grid) -> Option<(Ref, Ref, Point)> needs { Mac, Cocoa } {
+    let .Some(asked) = g.menus.pending else { return .None }
+    g.menus.pending = .None
+    if asked.0 >= g.store.config.workspaces.len() { return .None }
+    .Some((workspace_menu(mut g, asked.0), g.panels[1].view, asked.1))
+}
+
+priv fn workspace_menu(mut g: Grid, index: u64) -> Ref needs { Mac, Cocoa } {
+    let w = g.store.config.workspaces[index].clone()
+    g.menus.choices.clear()
+    let menu = Cocoa.new(Cocoa.menu_class())
+    Cocoa.set_auto_enables(menu, false)
+    let _ = add_choice(mut g, menu, "Rename", "pencil", false, .Rename { index })
+    let icons = Cocoa.autorelease(Cocoa.new(Cocoa.menu_class()))
+    for s in SYMBOLS { let _ = add_choice(mut g, icons, s.1, s.0, s.0 == w.icon, .Icon { index, symbol: s.0.clone() }) }
+    let icon = make_item("Icon")
+    Cocoa.set_image(icon, symbol_image(w.icon, .None))
+    Cocoa.set_submenu(icon, icons)
+    Cocoa.add_item(menu, icon)
+    add_line(menu)
+    let remove = add_choice(mut g, menu, "Delete", "trash", false, .Remove { index })
+    Cocoa.set_enabled(remove, g.store.config.workspaces.len() > 1)
+    let count = w.apps.len()
+    if count > 0 {
+        Cocoa.set_subtitle(remove, ns(if count == 1 { "Its app will appear in all workspaces" } else { "Its $count apps will appear in all workspaces" }))
+    }
+    menu
+}
+
+priv fn open_address(address: str) needs { Mac, Cocoa } {
+    if Cocoa.url(Cocoa.url_class(), ns(address)) is .Some(url) { let _ = Cocoa.open_url(Mac.workspace(Mac.workspace_class()), url) }
+}
+
+pub fn chosen(mut g: Grid, number: u64) needs { Mac, Cocoa, Camera } {
+    if number >= g.menus.choices.len() { return }
+    let choice = g.menus.choices[number].clone()
+    match choice {
+        .Go { index } => go(mut g, index, true)
+        .Assign { app, name, index } => assign_app(mut g, app, name, index, true)
+        .AllowAccessibility => open_address("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        .AllowRecording => open_address("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+        .EditFile => { let _ = Cocoa.open_url(Mac.workspace(Mac.workspace_class()), Cocoa.file_url(Cocoa.url_class(), ns(g.store.path))) }
+        .OpenAtLogin => {
+            let login = Cocoa.login(Cocoa.login_class())
+            let _ = if Cocoa.login_status(login) == 1 { Cocoa.login_off(login, 0) } else { Cocoa.login_on(login, 0) }
+        }
+        .Quit => g.wants_to_quit = true
+        // The menu stays open on its own even if the panel closes.
+        .Rename { index } => rename_tile(mut g, index)
+        .Icon { index, symbol } => if g.overview.is_open { set_workspace_icon(mut g, index, symbol) }
+        .Remove { index } => if g.overview.is_open { remove_workspace(mut g, index) }
+    }
+}

@@ -1,0 +1,250 @@
+/// The keyboard and the trackpad.
+namespace grid
+
+@derive(Copy)
+pub enum KeyEvent { Switcher { action: SwitcherAction }, Modifiers { held: u32 } }
+
+/// What a system-wide shortcut does.
+@derive(Copy, Eq)
+pub enum Command {
+    Move { direction: Direction }
+    ToggleOverview
+    Resize { action: WindowAction }
+    // The rest only while the workspace panel is open.
+    Point { direction: Direction }
+    Enter
+    Close
+    Number { index: u64 }
+}
+
+@derive(Copy)
+priv struct HotKey { id: u32, reference: u64, command: Command, in_panel: bool }
+
+pub struct Keys {
+    hotkeys: Vec<HotKey> = []
+    last_id: u32 = 0
+    is_listening: bool = false
+    swipe: SwipeTracker
+    swipe_tap: Option<Ref> = Option.None
+    is_touching: bool = false
+}
+
+// System-wide shortcuts. They need no permission and keep working while a password field is focused.
+
+pub fn add_hotkey(mut g: Grid, s: Shortcut, command: Command, in_panel: bool) needs { Mac } {
+    if s.is_off() { return }
+    if !g.keys.is_listening {
+        g.keys.is_listening = true
+        let handler: u64 = 0
+        // A key of the class "keyb" was pressed.
+        let _ = Mac.hotkey_listen(Mac.event_target(), Mac.on_hotkey(), 1, EventKind { class: 0x6B65_7962, kind: 5 }, g.me, mut handler)
+    }
+    let modifiers: u32 = 0
+    if (s.modifiers & COMMAND) != 0 { modifiers = modifiers | 0x100 }
+    if (s.modifiers & SHIFT) != 0 { modifiers = modifiers | 0x200 }
+    if (s.modifiers & OPTION) != 0 { modifiers = modifiers | 0x800 }
+    if (s.modifiers & CONTROL) != 0 { modifiers = modifiers | 0x1000 }
+    g.keys.last_id += 1
+    let id = g.keys.last_id
+    let reference: u64 = 0
+    let status = Mac.hotkey_add(s.key.to_u32(), modifiers, HotKeyID { signature: 0x4752_4944, id }, Mac.event_target(), 0, mut reference)
+    if status != 0 || reference == 0 { return }
+    g.keys.hotkeys.push(HotKey { id, reference, command, in_panel })
+}
+
+pub fn remove_hotkeys(mut g: Grid, in_panel: bool) needs { Mac } {
+    for k in g.keys.hotkeys { if k.in_panel == in_panel { let _ = Mac.hotkey_remove(k.reference) } }
+    g.keys.hotkeys.retain { k => k.in_panel != in_panel }
+}
+
+/// Which shortcut an event is about, if it is one of ours.
+pub fn pressed_hotkey(g: Grid, event: u64) -> Option<Command> needs { Mac } {
+    let id = HotKeyID { signature: 0, id: 0 }
+    // The direct object, "----", of type "hkid".
+    if Mac.hotkey_id(event, 0x2D2D_2D2D, 0x686B_6964, 0, 8, 0, mut id) != 0 { return .None }
+    let .Some(i) = g.keys.hotkeys.find_index { k => k.id == id.id } else { return .None }
+    .Some(g.keys.hotkeys[i].command)
+}
+
+// The window shortcut has its own thread, so typing never waits for this app. Unlike the others, it also
+// notices when the keys are released.
+
+priv const KEY_PRESSED: u32 = 10
+priv const MODIFIERS_CHANGED: u32 = 12
+priv const TAP_TIMED_OUT: u32 = 0xFFFF_FFFE
+priv const TAP_STOPPED: u32 = 0xFFFF_FFFF
+
+/// Gives back the event, or 0 to swallow it.
+@c_fn("grid_key")
+pub fn key_event(_proxy: u64, kind: u32, event: u64, side: u64) -> u64 needs { Mac } {
+    if kind == TAP_TIMED_OUT || kind == TAP_STOPPED {
+        if Mac.is_trusted() {
+            let s = take_side(side)
+            let tap = s.tap
+            put_side(side, move s)
+            if tap is .Some(t) { Mac.tap_enable(t, true) }
+        }
+        return event
+    }
+    if kind != KEY_PRESSED && kind != MODIFIERS_CHANGED { return event }
+    let held = modifiers_of(Mac.event_flags(event))
+    let s = take_side(side)
+    let consume = false
+    let before = s.keys.len()
+    if kind == MODIFIERS_CHANGED {
+        if s.machine.modifiers_changed(held) is .Some(action) { s.keys.push(KeyEvent.Switcher { action }) }
+        s.keys.push(KeyEvent.Modifiers { held })
+    } else {
+        // The key code and whether it is a repeat.
+        let result = s.machine.key_down(Mac.event_field(event, 9), held, Mac.event_field(event, 8) != 0)
+        if result.action is .Some(action) { s.keys.push(KeyEvent.Switcher { action }) }
+        consume = result.consume
+    }
+    let has_news = s.keys.len() > before
+    let main = s.main
+    put_side(side, move s)
+    if has_news { Mac.run(Mac.main_queue(), main, Mac.on_drain()) }
+    if consume { 0 } else { event }
+}
+
+@c_fn("grid_key_thread")
+pub fn key_thread(side: u64) -> u64 needs { Mac } {
+    let _ = Mac.thread_name(c"grid.keys")
+    let _ = Mac.thread_class(0x21, 0)
+    let s = take_side(side)
+    let tap = s.tap
+    let modes = s.modes
+    put_side(side, move s)
+    let .Some(port) = tap else { return 0 }
+    let .Some(source) = Mac.port_source(.None, port, 0) else { return 0 }
+    Mac.add_source(Mac.this_loop(), source, modes)
+    Mac.tap_enable(port, true)
+    Mac.run_loop()
+    0
+}
+
+/// Fails until Accessibility is granted.
+pub fn start_keys(g: Grid) -> bool needs { Mac } {
+    let s = take_side(g.side)
+    let running = s.tap
+    put_side(g.side, move s)
+    if running is .Some(tap) {
+        if !Mac.tap_is_enabled(tap) { Mac.tap_enable(tap, true) }
+        return true
+    }
+    let mask = (1u64 << 10) | (1u64 << 12)
+    // Of the session, before the other listeners and able to swallow.
+    let .Some(tap) = Mac.tap_create(1, 0, 0, mask, Mac.on_key(), g.side) else { return false }
+    let s = take_side(g.side)
+    s.tap = .Some(tap)
+    put_side(g.side, move s)
+    let thread: u64 = 0
+    Mac.thread(mut thread, 0, Mac.on_key_thread(), g.side) == 0
+}
+
+/// Without the permission, macOS would keep every key waiting for an answer that never comes.
+pub fn stop_keys(g: Grid) needs { Mac } {
+    let s = take_side(g.side)
+    s.machine.is_active = false
+    let tap = s.tap
+    s.tap = .None
+    put_side(g.side, move s)
+    let .Some(t) = tap else { return }
+    Mac.tap_enable(t, false)
+    Mac.port_invalidate(t)
+}
+
+pub fn set_window_shortcut(g: Grid, shortcut: Shortcut) {
+    let s = take_side(g.side)
+    if s.machine.key != shortcut.key || s.machine.modifiers != shortcut.modifiers { s.machine = HotkeyMachine.new(shortcut) }
+    put_side(g.side, move s)
+}
+
+/// The session ended without the keys: by a click or a missed key release.
+pub fn reset_keys(g: Grid) {
+    let s = take_side(g.side)
+    s.machine.is_active = false
+    put_side(g.side, move s)
+}
+
+// The fingers on the trackpad. macOS has no official way to watch them for the whole system: this listens to
+// the raw gesture events, so a macOS update could break it.
+
+/// 0 turns it off.
+pub fn set_fingers(mut g: Grid, fingers: i64) needs { Mac } {
+    let count = std.num.max(fingers, 0).to_u64()
+    if count != g.keys.swipe.fingers { g.keys.swipe = SwipeTracker { fingers: count } }
+    g.keys.swipe.takes_vertical = !opens_mission_control(count)
+    if g.keys.swipe_tap is .Some(tap) { Mac.tap_enable(tap, count > 0) }
+}
+
+/// Whether swiping up with this many fingers already means something in System Settings.
+priv fn opens_mission_control(fingers: u64) -> bool needs { Mac } {
+    if fingers != 3 && fingers != 4 { return false }
+    let name = if fingers == 3 { "TrackpadThreeFingerVertSwipeGesture" } else { "TrackpadFourFingerVertSwipeGesture" }
+    let .Some(key) = cf(name) else { return false }
+    defer Mac.release(key)
+    let taken = false
+    for domain in ["com.apple.AppleMultitouchTrackpad", "com.apple.driver.AppleBluetoothMultitouch.trackpad"] {
+        let .Some(app) = cf(domain) else { continue }
+        let exists: u8 = 0
+        if Mac.preference(key, app, mut exists) > 0 { taken = true }
+        Mac.release(app)
+    }
+    taken
+}
+
+/// Fails until Accessibility is granted.
+pub fn start_swipe(mut g: Grid) needs { Mac } {
+    let is_on = g.keys.swipe.fingers > 0
+    if g.keys.swipe_tap is .Some(tap) {
+        if is_on && !Mac.tap_is_enabled(tap) { Mac.tap_enable(tap, true) }
+        return
+    }
+    // From the hardware, after the other listeners and only to look.
+    let .Some(tap) = Mac.tap_create(0, 1, 1, 1u64 << 29, Mac.on_touch(), g.me) else { return }
+    g.keys.swipe_tap = .Some(tap)
+    let .Some(source) = Mac.port_source(.None, tap, 0) else { return }
+    Mac.add_source(Mac.main_loop(), source, g.names.common)
+    Mac.release(source)
+    Mac.tap_enable(tap, is_on)
+}
+
+pub fn stop_swipe(mut g: Grid) needs { Mac } {
+    let .Some(tap) = g.keys.swipe_tap else { return }
+    Mac.tap_enable(tap, false)
+    Mac.port_invalidate(tap)
+    Mac.release(tap)
+    g.keys.swipe_tap = .None
+}
+
+@derive(Copy)
+pub struct Touch {
+    direction: Option<Direction>
+    /// The fingers are there, but they haven't gone anywhere yet.
+    just_landed: bool
+}
+
+pub fn read_touch(mut g: Grid, kind: u32, event: u64) -> Touch needs { Mac } {
+    let nothing = Touch { direction: .None, just_landed: false }
+    let fingers = g.keys.swipe.fingers
+    if kind == TAP_TIMED_OUT || kind == TAP_STOPPED {
+        // Only turn it back on. Turning it off sends this same event again, so doing it here never ends.
+        if g.keys.swipe_tap is .Some(tap) { if fingers > 0 { Mac.tap_enable(tap, true) } }
+        return nothing
+    }
+    let .Some(gesture) = Mac.event(Mac.event_class(), event) else { return nothing }
+    if Mac.event_type(gesture) != 29 { return nothing }
+    let touches: Vec<Point> = []
+    let list = Mac.objects(Mac.touches(gesture))
+    for i in 0..Mac.count(list) {
+        let .Some(touch) = Mac.item(list, i) else { continue }
+        // Neither resting, nor lifted, nor cancelled.
+        if Mac.is_resting(touch) || (Mac.phase(touch) & (8 | 16)) != 0 { continue }
+        touches.push(Mac.position(touch))
+    }
+    let is_touching = touches.len() == fingers
+    let just_landed = is_touching && !g.keys.is_touching
+    g.keys.is_touching = is_touching
+    Touch { direction: g.keys.swipe.update(touches, Mac.event_time(gesture)), just_landed }
+}

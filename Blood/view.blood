@@ -1,0 +1,330 @@
+/// The Liquid Glass panel that both switchers share: its tiles and the highlight that marks the chosen one.
+/// It leaves the focus to the app in use.
+namespace grid
+
+pub const PANEL_WINDOWS: u32 = 0
+pub const PANEL_WORKSPACES: u32 = 1
+
+/// One thing to choose in a panel: a window or a workspace.
+pub struct Tile {
+    subject: Subject
+    title: str
+    icon: Option<Ref>
+    /// Drawn at the end of the title.
+    hint: str = ""
+    badges: Vec<Badge> = []
+    has_preview: bool = true
+    is_dimmed: bool = false
+}
+
+/// An app of a workspace, open or not.
+pub struct Badge { app: AppEntry, icon: Option<Ref>, is_open: bool }
+
+/// The icons of a few apps. The ones that are closed look faded.
+pub struct BadgeRow { view: Ref, icons: Vec<Ref> = [], frame: Rect = NOWHERE, rows: IconRows, badges: Vec<Badge> = [] }
+
+pub struct TileView {
+    view: Ref
+    preview: Ref
+    icon: Ref
+    title: Ref
+    hint: Ref
+    badges: BadgeRow
+    subject: Option<Subject> = Option.None
+    name: str = ""
+    has_picture: bool = false
+}
+
+pub struct Panel {
+    window: Ref
+    view: Ref
+    highlight: Ref
+    tiles: Vec<TileView> = []
+    layout: GridLayout
+    is_open: bool = false
+    /// It opened with the pointer here, and it hasn't moved yet.
+    mouse_origin: Option<Point> = Option.None
+}
+
+priv const RADIUS: f64 = 32.0
+
+/// Seen in every space, over full screen apps, and never in Mission Control or Command-backtick.
+pub const EVERYWHERE: u64 = 1 | 16 | 64 | 256
+
+/// A window without a frame that doesn't take the focus.
+pub fn make_window(level: i64) -> Ref needs { Mac, Cocoa } {
+    let start = Rect { x: 0.0, y: 0.0, width: 400.0, height: 240.0 }
+    let class = Cocoa.class_named(c"NSPanel") ?? Cocoa.view_class()
+    let w = Cocoa.panel_init(Cocoa.alloc(class), start, 128, 2, false)
+    Cocoa.set_opaque(w, false)
+    Cocoa.set_background(w, Cocoa.clear_color(Cocoa.color_class()))
+    Cocoa.set_shadow(w, false)
+    Cocoa.set_level(w, level)
+    Cocoa.set_animation(w, 2)
+    Cocoa.set_hides(w, false)
+    Cocoa.set_released(w, false)
+    Cocoa.set_collection(w, EVERYWHERE)
+    w
+}
+
+pub fn Panel.new(side: u64, kind: u32) -> Panel needs { Mac, Cocoa } {
+    let window = make_window(101)
+    Cocoa.set_mouse_moved(window, true)
+    let view = make_one(c"GridTilesView", side, kind)
+    Cocoa.set_wants_layer(view, true)
+    // Always active, only for moves and as big as the view.
+    let area = Cocoa.tracking_init(Cocoa.alloc(Cocoa.tracking_class()), NOWHERE, 0x02 | 0x80 | 0x200, view, .None)
+    Cocoa.add_tracking(view, area)
+    Cocoa.release(area)
+    let highlight = make_layer(view, 18.0)
+    Cocoa.set_border(highlight, 1.0)
+    Cocoa.set_depth(highlight, -1.0)
+
+    let glass = Cocoa.new(Cocoa.glass_class())
+    Cocoa.set_style(glass, 0)
+    Cocoa.set_radius(glass, RADIUS)
+    Cocoa.set_content(glass, view)
+    // Clipping to the glass shape hides the square corners macOS can leave around it.
+    Cocoa.set_wants_layer(glass, true)
+    if Cocoa.layer(glass) is .Some(l) {
+        Cocoa.set_clips(l, true)
+        Cocoa.set_curve(l, ns("continuous"))
+        Cocoa.set_radius(l, RADIUS)
+    }
+    Cocoa.set_content(window, glass)
+    // Draws once, invisible, so the first real opening is as quick as the rest.
+    Cocoa.set_alpha(window, 0.0)
+    Cocoa.order_front(window)
+    Panel { window, view, highlight, layout: GridLayout {} }
+}
+
+/// The first drawing is done.
+pub fn end_warm_up(g: Grid) needs { Cocoa } { for p in g.panels { if !p.is_open { Cocoa.order_out(p.window, .None) } } }
+
+/// A layer with round corners, inside a view.
+pub fn make_layer(view: Ref, radius: f64) -> Ref needs { Mac, Cocoa } {
+    let layer = Cocoa.new(Cocoa.layer_class())
+    Cocoa.set_radius(layer, radius)
+    Cocoa.set_curve(layer, ns("continuous"))
+    if Cocoa.layer(view) is .Some(l) { Cocoa.add_layer(l, layer) }
+    layer
+}
+
+pub fn make_label(text_color: Ref, font: Ref) -> Ref needs { Mac, Cocoa } {
+    let label = Cocoa.retain(Cocoa.label(Cocoa.text_class(), ns("")))
+    Cocoa.set_font(label, font)
+    Cocoa.set_text_color(label, text_color)
+    label
+}
+
+pub fn medium_font() -> Ref needs { Cocoa } { Cocoa.font(Cocoa.font_class(), 12.0, 0.23) }
+
+pub fn make_image_view() -> Ref needs { Cocoa } {
+    let v = Cocoa.new(Cocoa.image_view_class())
+    Cocoa.set_image_scaling(v, 3)
+    v
+}
+
+pub fn BadgeRow.new(side: u64, parent: Ref) -> BadgeRow needs { Mac, Cocoa } {
+    let view = make_one(c"GridFlippedView", side, 0)
+    Cocoa.add_view(parent, view)
+    BadgeRow { view, rows: IconRows.new(0, 0.0) }
+}
+
+pub fn BadgeRow.show(mut r: BadgeRow, move badges: Vec<Badge>, frame: Rect) needs { Cocoa } {
+    r.frame = frame
+    Cocoa.set_frame(r.view, frame)
+    r.rows = IconRows.new(badges.len(), frame.width)
+    while r.icons.len() < badges.len() {
+        let icon = make_image_view()
+        r.icons.push(icon)
+        Cocoa.add_view(r.view, icon)
+    }
+    for i in 0..r.icons.len() {
+        let icon = r.icons[i]
+        Cocoa.set_hidden(icon, i >= badges.len())
+        if i >= badges.len() { continue }
+        Cocoa.set_image(icon, badges[i].icon)
+        Cocoa.set_alpha(icon, if badges[i].is_open { 1.0 } else { 0.4 })
+        Cocoa.set_frame(icon, r.rows.frame(i))
+    }
+    r.badges = move badges
+}
+
+/// Takes a point of the view that contains this one.
+pub fn BadgeRow.index_at(r: BadgeRow, p: Point) -> Option<u64> {
+    let .Some(i) = r.rows.index_at(Point { x: p.x - r.frame.x, y: p.y - r.frame.y }) else { return .None }
+    if i < r.badges.len() { .Some(i) } else { .None }
+}
+
+/// Leaves its place empty while the icon is being dragged.
+pub fn BadgeRow.lift(r: BadgeRow, app: str) needs { Cocoa } {
+    if r.badges.find_index({ b => b.app.id == app }) is .Some(i) { Cocoa.set_hidden(r.icons[i], true) }
+}
+
+pub fn BadgeRow.settle(r: BadgeRow) needs { Cocoa } { for i in 0..r.badges.len() { Cocoa.set_hidden(r.icons[i], false) } }
+
+priv fn TileView.new(side: u64, parent: Ref) -> TileView needs { Mac, Cocoa } {
+    let view = make_one(c"GridFlippedView", side, 0)
+    Cocoa.set_wants_layer(view, true)
+    let preview = make_layer(view, 10.0)
+    Cocoa.set_gravity(preview, ns("resizeAspect"))
+    Cocoa.set_shrinking(preview, ns("trilinear"))
+    Cocoa.set_clips(preview, true)
+
+    let colors = Cocoa.color_class()
+    let icon = make_image_view()
+    Cocoa.set_tint(icon, Cocoa.label_color(colors))
+    Cocoa.add_view(view, icon)
+    let title = make_label(Cocoa.label_color(colors), medium_font())
+    Cocoa.set_line_break(title, 4)
+    Cocoa.set_lines(title, 1)
+    Cocoa.add_view(view, title)
+    let hint = make_label(Cocoa.faint_color(colors), Cocoa.digit_font(Cocoa.font_class(), 12.0, 0.23))
+    // To the right.
+    Cocoa.set_alignment(hint, 2)
+    Cocoa.add_view(view, hint)
+    let badges = BadgeRow.new(side, view)
+    Cocoa.add_view(parent, view)
+    TileView { view, preview, icon, title, hint, badges: move badges }
+}
+
+/// Keeps no picture, for when nobody sees it.
+priv fn TileView.clear(mut t: TileView) needs { Mac, Cocoa } {
+    t.subject = .None
+    t.has_picture = false
+    Cocoa.set_contents(t.preview, .None)
+    Cocoa.set_image(t.icon, .None)
+    Cocoa.set_text(t.title, ns(""))
+    t.badges.show([], NOWHERE)
+}
+
+priv fn TileView.show(mut t: TileView, move tile: Tile, picture: Option<Ref>, frame: Rect, footer: f64) needs { Mac, Cocoa } {
+    let Tile { subject, title, icon, hint, badges, is_dimmed, .. } = move tile
+    Cocoa.set_frame(t.view, frame)
+    Cocoa.set_contents(t.preview, picture)
+    t.has_picture = !(picture is .None)
+    Cocoa.set_image(t.icon, icon)
+    Cocoa.set_text(t.title, ns(title))
+    Cocoa.set_text(t.hint, ns(hint))
+    for v in [t.icon, t.title, t.hint] { Cocoa.set_alpha(v, if is_dimmed { 0.45 } else { 1.0 }) }
+    t.subject = .Some(move subject)
+    t.name = move title
+    let body = t.place(frame, footer, hint.len() > 0)
+    t.badges.show(move badges, Rect {
+        x: INSET, y: body.max_y() + INSET, width: body.width, height: std.f64.max(0.0, footer - INSET),
+    })
+}
+
+/// Without a picture yet, the icon takes its place. Gives back where the picture goes.
+priv fn TileView.place(t: TileView, frame: Rect, footer: f64, has_hint: bool) -> Rect needs { Mac, Cocoa } {
+    let width = frame.width - INSET * 2.0
+    let body = Rect { x: INSET, y: INSET + HEADER, width, height: frame.height - INSET * 2.0 - HEADER - footer }
+    Cocoa.set_frame(t.preview, body)
+    Cocoa.set_fill(t.preview, if t.has_picture { .None } else { .Some(ink(t.view, 0.07)) })
+    let hint = if has_hint { 20.0 } else { 0.0 }
+    Cocoa.set_frame(t.hint, Rect { x: frame.width - INSET - 2.0 - hint, y: INSET + 2.0, width: hint, height: 17.0 })
+    if t.has_picture {
+        Cocoa.set_frame(t.icon, Rect { x: INSET + 2.0, y: INSET, width: 20.0, height: 20.0 })
+        Cocoa.set_frame(t.title, Rect { x: INSET + 27.0, y: INSET + 2.0, width: width - 29.0 - hint, height: 17.0 })
+    } else {
+        let side = std.f64.min(64.0, body.height * 0.6)
+        Cocoa.set_frame(t.icon, Rect { x: body.mid_x() - side / 2.0, y: body.mid_y() - side / 2.0, width: side, height: side })
+        Cocoa.set_frame(t.title, Rect { x: INSET + 2.0, y: INSET + 2.0, width: width - 4.0 - hint, height: 17.0 })
+    }
+    body
+}
+
+/// Only the letters, not the empty space after them.
+pub fn TileView.name_frame(t: TileView) -> Rect needs { Cocoa } {
+    let frame = Cocoa.frame(t.title)
+    frame.width = std.f64.min(frame.width, Cocoa.natural_size(t.title).width)
+    frame
+}
+
+/// Puts the tiles in place and opens the panel, `frame` on the screen.
+pub fn show_tiles(mut g: Grid, kind: u32, move tiles: Vec<Tile>, layout: GridLayout, frame: Rect, selected: u64) needs { Mac, Cocoa } {
+    let k = kind.to_u64()
+    let side = g.side
+    let count = tiles.len()
+    let pictures: Vec<Option<Ref>> = []
+    for t in tiles { pictures.push(if t.has_preview { image_of(g, t.subject) } else { .None }) }
+    let was_open = g.panels[k].is_open
+    if !was_open { g.panels[k].mouse_origin = .Some(Cocoa.mouse(Cocoa.event_class())) }
+    while g.panels[k].tiles.len() < count {
+        let view = g.panels[k].view
+        g.panels[k].tiles.push(TileView.new(side, view))
+    }
+    begin_still()
+    let i: u64 = 0
+    for t in move tiles {
+        Cocoa.set_hidden(g.panels[k].tiles[i].view, false)
+        g.panels[k].tiles[i].show(move t, pictures[i], layout.tiles[i], layout.footer)
+        i += 1
+    }
+    for n in count..g.panels[k].tiles.len() {
+        Cocoa.set_hidden(g.panels[k].tiles[n].view, true)
+        g.panels[k].tiles[n].clear()
+    }
+    end_still()
+    g.panels[k].layout = layout.clone()
+    g.panels[k].is_open = true
+    select_tile(g, kind, selected, false)
+    let window = g.panels[k].window
+    Cocoa.set_window_frame(window, frame, true)
+    Cocoa.set_alpha(window, 1.0)
+    Cocoa.order_front(window)
+}
+
+pub fn hide_panel(mut g: Grid, kind: u32) needs { Cocoa } {
+    g.panels[kind.to_u64()].is_open = false
+    Cocoa.order_out(g.panels[kind.to_u64()].window, .None)
+}
+
+pub fn forget_panel(mut g: Grid, kind: u32) needs { Mac, Cocoa } {
+    for t in mut g.panels[kind.to_u64()].tiles { t.clear() }
+}
+
+/// There is a new picture of something that may be on a panel.
+pub fn picture_changed(mut g: Grid, subject: Subject, image: Ref) needs { Mac, Cocoa } {
+    begin_still()
+    for p in mut g.panels {
+        if !p.is_open { continue }
+        for i in 0..std.num.min(p.tiles.len(), p.layout.tiles.len()) {
+            let is_it = match p.tiles[i].subject { .Some(s) => s == subject, .None => false }
+            if !is_it { continue }
+            p.tiles[i].has_picture = true
+            Cocoa.set_contents(p.tiles[i].preview, .Some(image))
+            let has_hint = Cocoa.frame(p.tiles[i].hint).width > 0.0
+            let _ = p.tiles[i].place(p.layout.tiles[i], p.layout.footer, has_hint)
+        }
+    }
+    end_still()
+}
+
+pub fn select_tile(g: Grid, kind: u32, index: u64, is_animated: bool) needs { Mac, Cocoa } {
+    let k = kind.to_u64()
+    if index < g.panels[k].layout.tiles.len() { move_highlight(g.panels[k], g.panels[k].layout.tiles[index], is_animated) }
+}
+
+pub fn move_highlight(p: Panel, frame: Rect, is_animated: bool) needs { Mac, Cocoa } {
+    let t = Cocoa.transaction_class()
+    Cocoa.begin(t)
+    Cocoa.set_still(t, !is_animated)
+    Cocoa.set_transaction_duration(t, 0.1)
+    Cocoa.set_transaction_timing(t, Cocoa.timing_named(Cocoa.timing_class(), ns("easeOut")))
+    Cocoa.set_fill(p.highlight, .Some(ink(p.view, 0.14)))
+    Cocoa.set_border_color(p.highlight, ink(p.view, 0.28))
+    Cocoa.set_frame(p.highlight, frame)
+    Cocoa.commit(t)
+}
+
+/// Ignores a pointer that happens to rest where the panel opens.
+pub fn is_really_moving(mut p: Panel, at: Point) -> bool {
+    let .Some(from) = p.mouse_origin else { return true }
+    if distance(at, from) <= 4.0 { return false }
+    p.mouse_origin = .None
+    true
+}
+
+pub fn distance(a: Point, b: Point) -> f64 { ((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)).sqrt() }

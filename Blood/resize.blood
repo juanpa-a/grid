@@ -1,0 +1,249 @@
+/// Moves and resizes the window in use. It needs the Accessibility permission.
+namespace grid
+
+/// A place and size for a window. The names are the ones used in the config file.
+@derive(Copy, Eq, Show)
+pub enum WindowAction {
+    LeftHalf, RightHalf, TopHalf, BottomHalf, CenterHalf
+    TopLeft, TopRight, BottomLeft, BottomRight
+    FirstThird, CenterThird, LastThird
+    FirstTwoThirds, CenterTwoThirds, LastTwoThirds
+    Maximize, AlmostMaximize, MaximizeHeight, MaximizeWidth
+    ReasonableSize, Center, Restore
+}
+
+/// In the order of their names, which is how the file has them.
+pub const WINDOW_ACTIONS: [(str, WindowAction); 22] = [
+    ("almostMaximize", WindowAction.AlmostMaximize), ("bottomHalf", WindowAction.BottomHalf),
+    ("bottomLeft", WindowAction.BottomLeft), ("bottomRight", WindowAction.BottomRight),
+    ("center", WindowAction.Center), ("centerHalf", WindowAction.CenterHalf),
+    ("centerThird", WindowAction.CenterThird), ("centerTwoThirds", WindowAction.CenterTwoThirds),
+    ("firstThird", WindowAction.FirstThird), ("firstTwoThirds", WindowAction.FirstTwoThirds),
+    ("lastThird", WindowAction.LastThird), ("lastTwoThirds", WindowAction.LastTwoThirds),
+    ("leftHalf", WindowAction.LeftHalf), ("maximize", WindowAction.Maximize),
+    ("maximizeHeight", WindowAction.MaximizeHeight), ("maximizeWidth", WindowAction.MaximizeWidth),
+    ("reasonableSize", WindowAction.ReasonableSize), ("restore", WindowAction.Restore),
+    ("rightHalf", WindowAction.RightHalf), ("topHalf", WindowAction.TopHalf),
+    ("topLeft", WindowAction.TopLeft), ("topRight", WindowAction.TopRight),
+]
+
+pub fn WindowAction.parse(name: str) -> Option<WindowAction> {
+    for a in WINDOW_ACTIONS { if a.0 == name { return .Some(a.1) } }
+    .None
+}
+
+/// Where a window that is now at `window` goes in `area`, the part of the screen without the menu bar and the
+/// Dock. Both have their origin at the top left. Nothing for `Restore`, which depends on what was done before.
+pub fn WindowAction.frame(a: WindowAction, window: Rect, area: Rect) -> Option<Rect> {
+    let third: f64 = 1.0 / 3.0
+    let p: (f64, f64, f64, f64) = match a {
+        .LeftHalf => (0.0, 0.0, 0.5, 1.0)
+        .RightHalf => (0.5, 0.0, 0.5, 1.0)
+        .TopHalf => (0.0, 0.0, 1.0, 0.5)
+        .BottomHalf => (0.0, 0.5, 1.0, 0.5)
+        .CenterHalf => (0.25, 0.0, 0.5, 1.0)
+        .TopLeft => (0.0, 0.0, 0.5, 0.5)
+        .TopRight => (0.5, 0.0, 0.5, 0.5)
+        .BottomLeft => (0.0, 0.5, 0.5, 0.5)
+        .BottomRight => (0.5, 0.5, 0.5, 0.5)
+        .FirstThird => (0.0, 0.0, third, 1.0)
+        .CenterThird => (third, 0.0, third, 1.0)
+        .LastThird => (third * 2.0, 0.0, third, 1.0)
+        .FirstTwoThirds => (0.0, 0.0, third * 2.0, 1.0)
+        .CenterTwoThirds => (third / 2.0, 0.0, third * 2.0, 1.0)
+        .LastTwoThirds => (third, 0.0, third * 2.0, 1.0)
+        .Maximize => (0.0, 0.0, 1.0, 1.0)
+        .AlmostMaximize => (0.05, 0.05, 0.9, 0.9)
+        .MaximizeHeight => return .Some(keep_inside(Rect { x: window.x, y: area.y, width: window.width, height: area.height }, area))
+        .MaximizeWidth => return .Some(keep_inside(Rect { x: area.x, y: window.y, width: area.width, height: window.height }, area))
+        .ReasonableSize => {
+            // The size Raycast gives it.
+            let width = std.f64.min(area.width * 0.6, 1025.0).round()
+            let height = std.f64.min(area.height * 0.6, 900.0).round()
+            return .Some(centered(Size { width, height }, area))
+        }
+        .Center => return .Some(centered(Size { width: window.width, height: window.height }, area))
+        .Restore => return .None
+    }
+    // The edges are rounded, not the sizes, so windows side by side leave no gap.
+    let left = (area.x + area.width * p.0).round()
+    let top = (area.y + area.height * p.1).round()
+    let right = (area.x + area.width * (p.0 + p.2)).round()
+    let bottom = (area.y + area.height * (p.1 + p.3)).round()
+    .Some(Rect { x: left, y: top, width: right - left, height: bottom - top })
+}
+
+pub fn centered(size: Size, area: Rect) -> Rect {
+    keep_inside(Rect {
+        x: (area.mid_x() - size.width / 2.0).round(), y: (area.mid_y() - size.height / 2.0).round(),
+        width: size.width, height: size.height,
+    }, area)
+}
+
+/// Moves a window inside `area` without changing its size. Some have a minimum size, larger than their place. If
+/// it doesn't fit, its top left corner, where the buttons are, is what stays in view.
+pub fn keep_inside(window: Rect, area: Rect) -> Rect {
+    Rect {
+        x: std.f64.max(std.f64.min(window.x, area.max_x() - window.width), area.x),
+        y: std.f64.max(std.f64.min(window.y, area.max_y() - window.height), area.y),
+        width: window.width, height: window.height,
+    }
+}
+
+priv fn shared_area(a: Rect, b: Rect) -> f64 {
+    let width = std.f64.min(a.max_x(), b.max_x()) - std.f64.max(a.x, b.x)
+    let height = std.f64.min(a.max_y(), b.max_y()) - std.f64.max(a.y, b.y)
+    if width <= 0.0 || height <= 0.0 { 0.0 } else { width * height }
+}
+
+/// The area with most of the window, or the first one if it is out of all of them.
+pub fn area_for(window: Rect, areas: [Rect]) -> Option<Rect> {
+    if areas.is_empty() { return .None }
+    let best = areas[0]
+    for a in areas { if shared_area(a, window) > shared_area(best, window) { best = a } }
+    .Some(best)
+}
+
+/// Where a window was before the shortcuts moved it, and where they left it.
+@derive(Copy)
+pub struct Placed { window: u32, original: Rect, placed: Rect }
+
+/// A window moved by hand since the last time starts over from where it is.
+pub fn record(mut history: Vec<Placed>, window: u32, current: Rect, placed: Rect) {
+    let original = original_of(history, window, current) ?? current
+    history.retain { h => h.window != window }
+    history.push(Placed { window, original, placed })
+}
+
+pub fn original_of(history: [Placed], window: u32, current: Rect) -> Option<Rect> {
+    for h in history { if h.window == window && h.placed == current { return .Some(h.original) } }
+    .None
+}
+
+pub struct ResizeJob { action: WindowAction, pid: i32, areas: Vec<Rect> }
+
+pub fn resize_window(g: Grid, action: WindowAction) needs { Mac, Cocoa } {
+    // The window in use is under the panel, or on its way out.
+    if g.overview.is_open || !(g.switcher is .None) || g.slide.is_showing || !Mac.is_trusted() { return }
+    let .Some(pid) = frontmost_pid() else { return }
+    if pid == Mac.this_process() { return }
+    let s = take_side(g.side)
+    s.resizes.push(ResizeJob { action, pid, areas: screen_areas() })
+    put_side(g.side, move s)
+    // Apps can take a while to answer, so this never runs on the main thread. One at a time, in order.
+    Mac.run_serial(g.resize_queue, g.side, Mac.on_resize())
+}
+
+/// The screens without the menu bar and the Dock, with the origin at the top left like Accessibility has it.
+priv fn screen_areas() -> Vec<Rect> needs { Mac, Cocoa } {
+    let screens = Cocoa.screens(Cocoa.screen_class())
+    let areas: Vec<Rect> = []
+    let top = 0.0
+    for i in 0..Mac.count(screens) {
+        let .Some(s) = Mac.item(screens, i) else { continue }
+        if i == 0 { top = Cocoa.frame(s).max_y() }
+        let a = Cocoa.visible_frame(s)
+        areas.push(Rect { x: a.x, y: top - a.max_y(), width: a.width, height: a.height })
+    }
+    areas
+}
+
+@c_fn("grid_resize")
+pub fn resize_next(side: u64) needs { Mac, Cocoa } {
+    let s = take_side(side)
+    let next = s.resizes.try_remove(0)
+    let sky = s.sky
+    put_side(side, move s)
+    let .Some(job) = next else { return }
+    let pool = Cocoa.pool_open()
+    let app = Mac.ax_app(job.pid)
+    let _ = Mac.ax_timeout(app, 0.25)
+    if ax_value(app, "AXFocusedWindow") is .Some(window) {
+        let _ = Mac.ax_timeout(window, 0.25)
+        let id = Mac.private_id(sky, window)
+        if id != 0 && !ax_flag(window, "AXFullScreen") { place_window(side, app, window, id, job) }
+        Mac.release(window)
+    }
+    Mac.release(app)
+    Cocoa.pool_close(pool)
+}
+
+priv fn place_window(side: u64, app: Ref, window: Ref, id: u32, job: ResizeJob) needs { Mac, Cocoa } {
+    let .Some(current) = ax_frame(window) else { return }
+    let .Some(area) = area_for(current, job.areas) else { return }
+    let target = job.action.frame(current, area)
+    if job.action == .Restore {
+        let s = take_side(side)
+        target = original_of(s.placed, id, current)
+        put_side(side, move s)
+    }
+    let .Some(t) = target else { return }
+    // Apps with this on, like Electron ones, animate each change of size, and lose a move that comes meanwhile.
+    let is_animated = ax_flag(app, "AXEnhancedUserInterface")
+    if is_animated { ax_set(app, "AXEnhancedUserInterface", Cocoa.truth(Cocoa.number_class(), false)) }
+    // macOS trims a size that doesn't fit where the window is, so it is set again once it has moved.
+    ax_resize(window, t)
+    ax_move(window, t)
+    ax_resize(window, t)
+    if job.action == .Restore {
+        // A window put back stays where the person had it, even if part of it is off the screen.
+        let s = take_side(side)
+        s.placed.retain { h => h.window != id }
+        put_side(side, move s)
+    } else if ax_frame(window) is .Some(result) {
+        // Some apps choose another size, such as a whole number of lines of text.
+        let end = if job.action == .ReasonableSize {
+            centered(Size { width: result.width, height: result.height }, area)
+        } else { keep_inside(result, area) }
+        if end.x != result.x || end.y != result.y { ax_move(window, end) }
+        let placed = ax_frame(window) ?? end
+        let s = take_side(side)
+        record(mut s.placed, id, current, placed)
+        put_side(side, move s)
+    }
+    if is_animated { ax_set(app, "AXEnhancedUserInterface", Cocoa.truth(Cocoa.number_class(), true)) }
+}
+
+/// Let go of it after.
+priv fn ax_value(element: Ref, name: str) -> Option<Ref> needs { Mac, Cocoa } {
+    let raw: u64 = 0
+    if Mac.ax_copy(element, ns(name), mut raw) != 0 || raw == 0 { return .None }
+    .Some(Ref { raw })
+}
+
+priv fn ax_flag(element: Ref, name: str) -> bool needs { Mac, Cocoa } {
+    let .Some(v) = ax_value(element, name) else { return false }
+    let is_on = Mac.type_of(v) == Mac.boolean_type() && Mac.boolean(v)
+    Mac.release(v)
+    is_on
+}
+
+priv fn ax_set(element: Ref, name: str, value: Ref) needs { Mac, Cocoa } { let _ = Mac.ax_set(element, ns(name), value) }
+
+priv const AX_POINT: u32 = 1
+priv const AX_SIZE: u32 = 2
+
+priv fn ax_frame(window: Ref) -> Option<Rect> needs { Mac, Cocoa } {
+    let origin = Point { x: 0.0, y: 0.0 }
+    let size = Size { width: 0.0, height: 0.0 }
+    let .Some(p) = ax_value(window, "AXPosition") else { return .None }
+    let has_origin = Mac.type_of(p) == Mac.ax_value_type() && Mac.ax_point(p, AX_POINT, mut origin)
+    Mac.release(p)
+    let .Some(s) = ax_value(window, "AXSize") else { return .None }
+    let has_size = Mac.type_of(s) == Mac.ax_value_type() && Mac.ax_size(s, AX_SIZE, mut size)
+    Mac.release(s)
+    if !has_origin || !has_size { return .None }
+    .Some(Rect { x: origin.x, y: origin.y, width: size.width, height: size.height })
+}
+
+priv fn ax_move(window: Ref, to: Rect) needs { Mac, Cocoa } {
+    let .Some(v) = Mac.ax_from_point(AX_POINT, Point { x: to.x, y: to.y }) else { return }
+    ax_set(window, "AXPosition", v)
+    Mac.release(v)
+}
+
+priv fn ax_resize(window: Ref, to: Rect) needs { Mac, Cocoa } {
+    let .Some(v) = Mac.ax_from_size(AX_SIZE, Size { width: to.width, height: to.height }) else { return }
+    ax_set(window, "AXSize", v)
+    Mac.release(v)
+}
