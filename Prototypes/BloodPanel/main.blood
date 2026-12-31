@@ -1,0 +1,136 @@
+/// Opens the panel with the windows on screen, like ⌘ Tab does in Grid. Arrows, Tab and the pointer move the
+/// highlight; Return, Esc or a click closes it. It listens to nothing while it is closed, because it quits.
+namespace panel
+
+/// How long pictures may take, and how often to look for them, in milliseconds.
+priv const PATIENCE: u64 = 3000
+priv const PAUSE: u64 = 8
+/// How long to sleep at a time when nothing is going on. An event wakes it earlier.
+priv const REST: u64 = 250
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    provide {
+        Mac, ui.WindowHost, objc.Runtime, objc.BlockSys, objc.DarwinBlockRuntime,
+    } {
+        run(seconds_to_live())
+    }
+}
+
+/// With `--seconds 5` it closes by itself and never takes the keyboard. For taking pictures of it.
+priv fn seconds_to_live() -> Option<u64> needs { std.sys.Env } {
+    let args = std.os.args()
+    for i in 1..args.len() {
+        if args[i - 1] == "--seconds" { return .Some(std.num.parse_u64(args[i]) ?? 5) }
+    }
+    .None
+}
+
+priv fn run(seconds: Option<u64>) -> u8 needs { Mac, ui.WindowHost, objc.Runtime, objc.BlockSys, objc.BlockRuntime } {
+    if !Mac.can_capture() { let _ = Mac.ask_to_capture() }
+    let windows = visible_windows()
+    let .Some(screen) = Mac.main_screen(Mac.screen_class()) else { return 2 }
+    let area = Mac.visible_frame(screen)
+    let scale = Mac.scale(screen)
+    let shapes: Vec<Size> = []
+    let tiles: Vec<Tile> = []
+    for w in windows {
+        shapes.push(w.size)
+        tiles.push(Tile { title: w.title.clone(), app: w.app.clone(), size: w.size })
+    }
+    if tiles.is_empty() { return 1 }
+    let layout = GridLayout.new(shapes, Size { width: area.size.width * 0.86, height: area.size.height * 0.86 })
+    let size = layout.size
+    let p = Panel { tiles, layout, selected: if windows.len() > 1 { 1 } else { 0 }, is_dark: is_dark() }
+
+    let theme: ui.tokens.Theme = if p.is_dark { .Dark } else { .Light }
+    let focus: ui.PanelFocus = if seconds is .Some(_) { .NoKey } else { .NonActivating }
+    let sh = ui.Window.open(size.width.to_f32(), size.height.to_f32(), "Blood Panel", theme, .FloatingPanel { start_hidden: true, focus })
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let _ = sh.set_dock_icon_visible(false)
+    let _ = sh.set_window_level(.PopUp)
+    let _ = sh.set_glass(ui.GlassKnobs {
+        appearance: if p.is_dark { .Dark } else { .Light }, ..ui.GlassKnobs.glass(.Regular, RADIUS)
+    })
+    let _ = sh.set_panel_origin(
+        (area.origin.x + (area.size.width - size.width) / 2.0).round().to_f32(),
+        (area.origin.y + (area.size.height - size.height) / 2.0).round().to_f32(),
+    )
+    // `ui` gives every floating panel a shadow, and Grid's has none.
+    let own = Mac.own_windows(Mac.application(Mac.application_class()))
+    for i in 0..Mac.count(own) { if Mac.item(own, i) is .Some(window) { Mac.set_shadow(window, false) } }
+
+    let album = Album { windows, scale, host: sh.host_handle(), sources: find_sources() }
+    let scene = ui.Scene.new<Msg>(size.width.to_f32(), size.height.to_f32())
+    let nothing = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let events = std.buf.filled<ui.engine.HostEvent>(32, nothing)
+    let opened = ui.WindowHost.now_ns()
+    let is_shown = false
+    // `sh.run_with` is this same loop, but nothing in it could look for the pictures.
+    loop {
+        let kind = scene.step_host_with(p, mut sh, draw)
+        let _ = sh.present(mut scene, kind, scene.wants_frame())
+        if !is_shown {
+            sh.set_visible(true)
+            is_shown = true
+        }
+        let age = (ui.WindowHost.now_ns() - opened) / 1_000_000
+        if seconds is .Some(limit) && age >= limit * 1000 { break }
+        let is_waiting = age < PATIENCE && !album.is_full
+        let pause = if is_waiting || scene.wants_frame() { PAUSE } else { REST }
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
+        if !sh.poll_inputs_with(pause, mut into, mut scene, mut p, ui.OutlineText {}, draw, react) { break }
+        if is_waiting && album.develop(mut p) { ui.dispatch_with(mut scene, mut p, Msg.Refresh, draw, react) }
+    }
+    0
+}
+
+priv fn react(mut p: Panel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut p, msg)
+    match msg {
+        .Close => cmds.quit()
+        .Pick { .. } => cmds.quit()
+        _ => {}
+    }
+    move cmds
+}
+
+/// The pictures of the windows, on their way to the panel.
+priv struct Album {
+    windows: Vec<Window>
+    scale: f64
+    host: u64
+    sources: Ref
+    shots: Vec<Shot> = []
+    is_full: bool = false
+}
+
+/// Asks for the pictures once macOS says what can be photographed, and hangs the ones that are ready. Tells
+/// whether there was any.
+priv fn Album.develop(mut a: Album, mut p: Panel) -> bool needs { Mac, ui.WindowHost, objc.Runtime, objc.BlockSys, objc.BlockRuntime } {
+    if a.shots.is_empty() {
+        if Mac.count(a.sources) == 0 { return false }
+        let .Some(content) = Mac.item(a.sources, 0) else { return false }
+        for i in 0..a.windows.len() {
+            let shown = fit(a.windows[i].size, preview_size(p.layout.tiles[i]))
+            let width = (shown.width * a.scale).round().to_u64()
+            let height = (shown.height * a.scale).round().to_u64()
+            if photograph(content, a.windows[i].id, i, width, height) is .Some(shot) { a.shots.push(shot) }
+        }
+        return false
+    }
+    let is_new = false
+    let missing: u64 = 0
+    for shot in a.shots {
+        if !p.tiles[shot.tile].picture.is_none() { continue }
+        if developed(shot) is .Some(pixels) {
+            let id = ui.WindowHost.image(a.host, 0, pixels.bytes, pixels.width, pixels.height)
+            p.tiles[shot.tile].picture = ui.ImageId { raw: id.to_u32() }
+            is_new = true
+        } else {
+            missing += 1
+        }
+    }
+    a.is_full = missing == 0
+    is_new
+}
