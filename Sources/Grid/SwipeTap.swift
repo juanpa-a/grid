@@ -67,7 +67,8 @@ final class SwipeTap {
 
     private func handle(_ type: CGEventType, _ event: CGEvent) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let port { CGEvent.tapEnable(tap: port, enable: fingers > 0) }
+            // Only turn it back on. Turning it off sends this same event again, so doing it here never ends.
+            if fingers > 0, let port { CGEvent.tapEnable(tap: port, enable: true) }
             return
         }
         guard let gesture = NSEvent(cgEvent: event), gesture.type == .gesture else { return }
