@@ -1,6 +1,6 @@
 # Third-party notices
 
-The layout of the event that makes a window key, in `Blood/focus.blood`, comes from
+The layout of the event that makes a window key, in `Sources/Grid/WindowFocus.swift`, comes from
 [yabai](https://github.com/koekeishiya/yabai):
 
 ```

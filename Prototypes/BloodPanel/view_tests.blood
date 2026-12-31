@@ -1,0 +1,55 @@
+namespace panel
+
+priv fn sample(count: u64) -> Panel {
+    let size = Size { width: 1600.0, height: 1000.0 }
+    let tiles: Vec<Tile> = []
+    let shapes: Vec<Size> = []
+    for i in 0..count {
+        tiles.push(Tile { title: "Window ${i}", app: "", size })
+        shapes.push(size)
+    }
+    Panel { tiles, layout: GridLayout.new(shapes, Size { width: 1300.0, height: 800.0 }) }
+}
+
+test "arrows go around the ends" {
+    let p = sample(3)
+    update(mut p, .Step { by: -1 })
+    assert p.selected == 2
+    update(mut p, .Step { by: 1 })
+    assert p.selected == 0
+}
+
+test "a pointer at rest selects nothing until it moves" {
+    let p = sample(3)
+    update(mut p, .Hover { tile: 2, x: 700.0, y: 90.0 })
+    update(mut p, .Hover { tile: 2, x: 702.0, y: 91.0 })
+    assert p.selected == 0
+    update(mut p, .Hover { tile: 2, x: 710.0, y: 91.0 })
+    assert p.selected == 2
+}
+
+test "a panel without windows takes any message" {
+    let p = sample(0)
+    update(mut p, .Step { by: 1 })
+    update(mut p, .Pick { tile: 4 })
+    assert p.selected == 0
+}
+
+test "a faint white is darker than white, and black stays black" {
+    let p = sample(1)
+    assert ink(p, 0.14) != ui.Color.srgb(255, 255, 255, 0.14)
+    p.is_dark = false
+    assert ink(p, 0.14) == ui.Color.srgb(0, 0, 0, 0.14)
+}
+
+test "keys reach the panel" {
+    let p = sample(3)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let w = ui.Scene.new<Msg>(p.layout.size.width.to_f32(), p.layout.size.height.to_f32())
+    let _ = w.step_with(p, mut sh, text, draw)
+    w.input_with(mut p, ui.Input.Key { key: .Right }, draw, react)
+    assert p.selected == 1
+    w.input_with(mut p, ui.Input.Key { key: .Escape }, draw, react)
+    assert w.quit
+}

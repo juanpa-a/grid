@@ -1,0 +1,373 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXAggregateTarget section */
+		475249440000000000000016 /* Install */ = {
+			isa = PBXAggregateTarget;
+			buildConfigurationList = 47524944000000000000002B /* Build configuration list for PBXAggregateTarget "Install" */;
+			buildPhases = (
+				475249440000000000000010 /* Copy and open */,
+			);
+			dependencies = (
+				475249440000000000000012 /* PBXTargetDependency */,
+			);
+			name = Install;
+			productName = Install;
+		};
+/* End PBXAggregateTarget section */
+
+/* Begin PBXBuildFile section */
+		475249440000000000000001 /* libCore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 475249440000000000000003 /* libCore.a */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		47524944000000000000000E /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 47524944000000000000001E /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 475249440000000000000014;
+			remoteInfo = Core;
+		};
+		475249440000000000000011 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 47524944000000000000001E /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 475249440000000000000015;
+			remoteInfo = Grid;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		475249440000000000000002 /* Grid.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Grid.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		475249440000000000000008 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/Signing.xcconfig; sourceTree = "<group>"; };
+		475249440000000000000003 /* libCore.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		475249440000000000000004 /* Sources/Core */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Sources/Core;
+			sourceTree = "<group>";
+		};
+		475249440000000000000005 /* Sources/Grid */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Sources/Grid;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		47524944000000000000000C /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		47524944000000000000000D /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				475249440000000000000001 /* libCore.a in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		475249440000000000000006 = {
+			isa = PBXGroup;
+			children = (
+				475249440000000000000004 /* Sources/Core */,
+				475249440000000000000005 /* Sources/Grid */,
+				475249440000000000000008 /* Signing.xcconfig */,
+				475249440000000000000007 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		475249440000000000000007 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				475249440000000000000002 /* Grid.app */,
+				475249440000000000000003 /* libCore.a */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		475249440000000000000014 /* Core */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 475249440000000000000029 /* Build configuration list for PBXNativeTarget "Core" */;
+			buildPhases = (
+				47524944000000000000000A /* Sources */,
+				47524944000000000000000C /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				475249440000000000000004 /* Sources/Core */,
+			);
+			name = Core;
+			productName = Core;
+			productReference = 475249440000000000000003 /* libCore.a */;
+			productType = "com.apple.product-type.library.static";
+		};
+		475249440000000000000015 /* Grid */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 47524944000000000000002A /* Build configuration list for PBXNativeTarget "Grid" */;
+			buildPhases = (
+				47524944000000000000000B /* Sources */,
+				47524944000000000000000D /* Frameworks */,
+				475249440000000000000009 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				47524944000000000000000F /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				475249440000000000000005 /* Sources/Grid */,
+			);
+			name = Grid;
+			productName = Grid;
+			productReference = 475249440000000000000002 /* Grid.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		47524944000000000000001E /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 2730;
+			};
+			buildConfigurationList = 475249440000000000000028 /* Build configuration list for PBXProject "Grid" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 475249440000000000000006;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 475249440000000000000007 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				475249440000000000000015 /* Grid */,
+				475249440000000000000014 /* Core */,
+				475249440000000000000016 /* Install */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		475249440000000000000009 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		475249440000000000000010 /* Copy and open */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Copy and open";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "set -euo pipefail\nbuilt=\"$BUILT_PRODUCTS_DIR/Grid.app\"\nfolder=\"$HOME/Applications\"\napp=\"$folder/Grid.app\"\nid_of() { /usr/libexec/PlistBuddy -c \"Print :CFBundleIdentifier\" \"$1/Contents/Info.plist\" 2>/dev/null || true; }\n# Another app can have the same name. Only replace our own.\nif [ -e \"$app\" ] && [ \"$(id_of \"$app\")\" != \"$(id_of \"$built\")\" ]; then\n  echo \"error: $app is a different app ($(id_of \"$app\")). Quit it and move it away, then try again.\"\n  exit 1\nfi\nmkdir -p \"$folder\"\nstaging=\"$(mktemp -d \"$folder/.grid.XXXXXX\")\"\ntrap 'rm -rf \"$staging\"' EXIT\nditto \"$built\" \"$staging/Grid.app\"\nrm -rf \"$app\"\nmv \"$staging/Grid.app\" \"$app\"\n# With -n it opens even if one is already running, and the new one quits the old one.\nopen -n \"$app\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		47524944000000000000000A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		47524944000000000000000B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		47524944000000000000000F /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 475249440000000000000014 /* Core */;
+			targetProxy = 47524944000000000000000E /* PBXContainerItemProxy */;
+		};
+		475249440000000000000012 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 475249440000000000000015 /* Grid */;
+			targetProxy = 475249440000000000000011 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		475249440000000000000032 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		475249440000000000000033 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		475249440000000000000034 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = Core;
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		475249440000000000000035 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = Core;
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		475249440000000000000036 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 475249440000000000000008 /* Signing.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_DEBUG_DYLIB = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
+				INFOPLIST_KEY_LSUIElement = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_NAME = Grid;
+			};
+			name = Debug;
+		};
+		475249440000000000000037 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 475249440000000000000008 /* Signing.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
+				INFOPLIST_KEY_LSUIElement = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_NAME = Grid;
+			};
+			name = Release;
+		};
+		475249440000000000000038 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				PRODUCT_NAME = Install;
+			};
+			name = Debug;
+		};
+		475249440000000000000039 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				PRODUCT_NAME = Install;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		475249440000000000000028 /* Build configuration list for PBXProject "Grid" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				475249440000000000000032 /* Debug */,
+				475249440000000000000033 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		475249440000000000000029 /* Build configuration list for PBXNativeTarget "Core" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				475249440000000000000034 /* Debug */,
+				475249440000000000000035 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		47524944000000000000002A /* Build configuration list for PBXNativeTarget "Grid" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				475249440000000000000036 /* Debug */,
+				475249440000000000000037 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		47524944000000000000002B /* Build configuration list for PBXAggregateTarget "Install" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				475249440000000000000038 /* Debug */,
+				475249440000000000000039 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 47524944000000000000001E /* Project object */;
+}
