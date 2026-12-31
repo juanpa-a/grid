@@ -23,6 +23,8 @@ public struct Config: Codable, Equatable, Sendable {
         public var up = Shortcut("ctrl+k")!
         public var right = Shortcut("ctrl+l")!
         public var overview = [Shortcut("ctrl+;")!, Shortcut("f1")!]
+        /// Off until they are chosen: any default would take keys that other apps use.
+        public var resize: [WindowAction: Shortcut] = [:]
 
         init() {}
 
@@ -35,6 +37,14 @@ public struct Config: Codable, Equatable, Sendable {
             up = try values.decodeIfPresent(Shortcut.self, forKey: .up) ?? defaults.up
             right = try values.decodeIfPresent(Shortcut.self, forKey: .right) ?? defaults.right
             overview = try values.decodeIfPresent([Shortcut].self, forKey: .overview) ?? defaults.overview
+            for (name, shortcut) in try values.decodeIfPresent([String: Shortcut].self, forKey: .resize) ?? [:] {
+                guard let action = WindowAction(rawValue: name) else {
+                    throw DecodingError.dataCorruptedError(
+                        forKey: .resize, in: values, debugDescription: "unknown action \"\(name)\""
+                    )
+                }
+                resize[action] = shortcut
+            }
 
             func fail(_ key: CodingKeys, _ reason: String) -> DecodingError {
                 .dataCorruptedError(forKey: key, in: values, debugDescription: reason)
@@ -47,6 +57,7 @@ public struct Config: Codable, Equatable, Sendable {
             var taken: [Shortcut] = [windows]
             let others: [(CodingKeys, Shortcut)] =
                 [(.left, left), (.down, down), (.up, up), (.right, right)] + overview.map { (.overview, $0) }
+                + WindowAction.allCases.compactMap { action in resize[action].map { (.resize, $0) } }
             for (key, shortcut) in others where !shortcut.isOff {
                 // Otherwise that key could never be typed again, not even to fix the file.
                 guard shortcut.isSafe else { throw fail(key, "\"\(shortcut.text)\" needs cmd, opt or ctrl") }

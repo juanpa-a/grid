@@ -41,7 +41,7 @@ To uninstall, turn off Open at Login, quit Grid, and delete `~/Applications/Grid
 
 | Permission | Used for | Without it |
 |---|---|---|
-| Accessibility | Listening for ⌘ Tab and trackpad swipes, and raising a single window | ⌘ Tab and swipes do not work. ⌃ H J K L and the panel do |
+| Accessibility | Listening for ⌘ Tab and trackpad swipes, and raising, moving or resizing a single window | ⌘ Tab, swipes and resizing do not work. ⌃ H J K L and the panel do |
 | Screen Recording | Window previews, window titles and the slide animation | No previews, app names instead of titles, and workspaces change without sliding |
 
 macOS ties these permissions to the app's signature, so it asks again if you change the team or the bundle ID. After changing the bundle ID, quit and delete the old `~/Applications/Grid.app` first.
@@ -58,6 +58,7 @@ Grid has no network code. It takes pictures of your screen and windows for the p
 | Swipe, off at first | The same. Turn it on with `swipeFingers`. The grid follows your fingers: swipe left to go right, swipe up to go down |
 | ⌃ ; or F1 (fn F1 on most Macs) | Open or close the workspace panel |
 | ⌘ Tab, ⌘ ⇧ Tab | Next or previous window. Release ⌘ to switch |
+| None until you choose them | [Move and resize the window in use](#moving-and-resizing-windows) |
 
 These can be changed in the [config file](#configuration).
 
@@ -133,6 +134,7 @@ If the file does not exist, Grid creates it with one workspace called Main.
 | `shortcuts.up` | `"ctrl+k"` | Workspace above |
 | `shortcuts.right` | `"ctrl+l"` | Workspace on the right |
 | `shortcuts.overview` | `["ctrl+;", "f1"]` | A list. Each one opens the workspace panel |
+| `shortcuts.resize` | `{}` | Action → shortcut, to [move and resize windows](#moving-and-resizing-windows) |
 
 A shortcut is any number of modifiers and one key, joined with `+`:
 
@@ -142,6 +144,32 @@ A shortcut is any number of modifiers and one key, joined with `+`:
 `"none"` turns a shortcut off. For workspaces only, set `windows` to `"none"`. For ⌘ Tab only, set the four directions to `"none"` and `overview` to `[]`.
 
 Keys are positions on a US QWERTY keyboard. On another layout, a letter may be somewhere else: `;` is Ñ on a Spanish one.
+
+### Moving and resizing windows
+
+These have no shortcuts at first. Add the ones you want to `shortcuts.resize`:
+
+```json
+"resize": {
+  "leftHalf": "ctrl+opt+left",
+  "rightHalf": "ctrl+opt+right",
+  "maximize": "ctrl+opt+return"
+}
+```
+
+| Action | Where the window goes |
+|---|---|
+| `leftHalf`, `rightHalf`, `topHalf`, `bottomHalf`, `centerHalf` | Half of the screen |
+| `topLeft`, `topRight`, `bottomLeft`, `bottomRight` | A quarter |
+| `firstThird`, `centerThird`, `lastThird` | A third, from left to right |
+| `firstTwoThirds`, `centerTwoThirds`, `lastTwoThirds` | Two thirds |
+| `maximize`, `almostMaximize` | All of the screen, or 90% of it |
+| `maximizeHeight`, `maximizeWidth` | As tall or as wide as the screen |
+| `reasonableSize` | The middle, at 60% of the screen, up to 1025 × 900 |
+| `center` | The middle, with the same size |
+| `restore` | Back to where it was before these shortcuts |
+
+They act on the window in use, in the screen it is on, and leave full screen windows alone. If another app, such as Raycast or Rectangle, has the same shortcut, turn it off there: both would answer.
 
 ## Limitations
 
@@ -167,6 +195,7 @@ Keys are positions on a US QWERTY keyboard. On another layout, a letter may be s
 | `HotkeyMachine` | What each key does during ⌘ Tab |
 | `SwipeTracker` | When a movement is a swipe |
 | `GridLayout` | Size and position of previews and icons |
+| `WindowAction` | Where each resize shortcut puts a window |
 
 `Sources/Grid` is the app.
 
@@ -181,6 +210,7 @@ Keys are positions on a US QWERTY keyboard. On another layout, a letter may be s
 | `Previews`, `AppIcons` | Window pictures and app icons |
 | `HotKeys`, `EventTap`, `SwipeTap` | Global shortcuts, ⌘ Tab and the trackpad |
 | `WindowList`, `WindowFocus` | Reading the windows and bringing one forward |
+| `WindowResizer` | Moving and resizing the window in use |
 | `ConfigStore`, `StatusMenu` | The config file and the menu bar |
 | `SelfCheck`, `KeyGuard` | The end-to-end check. Debug builds only |
 
